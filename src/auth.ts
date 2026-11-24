@@ -65,6 +65,6 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       }
     })
   ],
-  adapter: FirestoreAdapter(firestore),
+  adapter: FirestoreAdapter({ firestore }),
   session: { strategy: "jwt" },
 });

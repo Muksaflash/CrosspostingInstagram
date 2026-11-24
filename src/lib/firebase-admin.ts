@@ -1,5 +1,8 @@
 
 import admin from 'firebase-admin';
+import { getFirestore } from 'firebase-admin/firestore';
+
+const databaseId = process.env.FIRESTORE_DATABASE_ID?.trim() || '(default)';
 
 function getCredential() {
   const serviceAccountKey = process.env.FIREBASE_SERVICE_ACCOUNT_KEY;
@@ -21,5 +24,5 @@ if (!admin.apps.length) {
   });
 }
 
-export const firestore = admin.firestore();
+export const firestore = databaseId === '(default)' ? admin.firestore() : getFirestore(admin.app(), databaseId);
 export const auth = admin.auth();
