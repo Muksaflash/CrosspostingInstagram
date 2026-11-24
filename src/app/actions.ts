@@ -211,6 +211,8 @@ async function getActorAuditData() {
   };
 }
 
+const isRetiredSetting = (key: string) => key.startsWith("CLOUDINARY_");
+
 export async function getUserSettings() {
   const userDataKey = await getCurrentUserDataKey();
   if (!userDataKey) return null;
@@ -224,7 +226,7 @@ export async function getUserSettings() {
 
     const settings: Record<string, string> = {};
     snapshot.forEach((doc) => {
-      settings[doc.id] = doc.data().value;
+      if (!isRetiredSetting(doc.id)) settings[doc.id] = doc.data().value;
     });
 
     return settings;
@@ -237,6 +239,7 @@ export async function getUserSettings() {
 export async function saveUserSetting(key: string, value: string) {
   const userDataKey = await getCurrentUserDataKey();
   if (!userDataKey) throw new Error("Unauthorized");
+  if (isRetiredSetting(key)) throw new Error("SETTING_REMOVED");
 
   try {
     const settingRef = firestore
@@ -684,34 +687,15 @@ function formatResetDate(resetEpochMs: number): string {
   return `${day}.${month}`;
 }
 
-function calculateCloudinaryRefreshDate(regDateStr: string): string {
-  if (!regDateStr) return "";
-  const regDate = new Date(regDateStr);
-  if (isNaN(regDate.getTime())) return "";
-
-  const now = new Date();
-  const diffMs = now.getTime() - regDate.getTime();
-  const periodMs = 30 * 24 * 60 * 60 * 1000; // 30 days
-
-  const periodsPassed = Math.floor(diffMs / periodMs);
-  const nextReset = new Date(regDate.getTime() + (periodsPassed + 1) * periodMs);
-
-  const day = String(nextReset.getDate()).padStart(2, '0');
-  const month = String(nextReset.getMonth() + 1).padStart(2, '0');
-  return `${day}.${month}`;
-}
-
 export async function getQuotas() {
   const userDataKey = await getCurrentUserDataKey();
   if (!userDataKey) throw new Error("Unauthorized");
 
   const settings = await getUserSettings();
 
-  const metrics: any = {
+  const metrics: { instagram: { limit: number; remaining: number } | null; instagramRefreshDate: string | null } = {
     instagram: null,
-    slideshow: null,
     instagramRefreshDate: null,
-    slideshowRefreshDate: null
   };
 
   try {
@@ -733,23 +717,6 @@ export async function getQuotas() {
     }
   } catch (e) {
     console.error("Failed to get Instagram quota:", e);
-  }
-
-  try {
-    if (settings?.CLOUDINARY_CLOUD_NAME && settings?.CLOUDINARY_API_KEY && settings?.CLOUDINARY_API_SECRET) {
-      const { getCloudinaryUsage } = await import("@/lib/cloudinary");
-      metrics.slideshow = await getCloudinaryUsage({
-        cloudName: settings.CLOUDINARY_CLOUD_NAME,
-        apiKey: settings.CLOUDINARY_API_KEY,
-        apiSecret: settings.CLOUDINARY_API_SECRET
-      });
-      // 30-дневный цикл от даты регистрации
-      if (settings?.CLOUDINARY_REG_DATE) {
-        metrics.slideshowRefreshDate = calculateCloudinaryRefreshDate(settings.CLOUDINARY_REG_DATE as string);
-      }
-    }
-  } catch (e) {
-    console.error("Failed to get Cloudinary usage:", e);
   }
 
   return metrics;

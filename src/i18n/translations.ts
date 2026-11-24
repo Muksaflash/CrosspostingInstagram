@@ -7,11 +7,6 @@ export const translations = {
       requestsPerMonth: "Instagram requests per month",
       outOf: "out of",
       willUpdate: "Will update",
-      noData: "No data",
-      slideshowCredits: "Slideshow credits per month",
-      plan: "Plan",
-      creditsUsed: "Credits used",
-      regDateNotSet: "Registration date not set in settings",
       tabs: {
         dashboard: "Dashboard",
         settings: "Settings"
@@ -35,10 +30,6 @@ export const translations = {
           POSTMYPOST_TOKEN: { label: "PostMyPost Token (Bearer Auth)", placeholder: "..." },
           POSTMYPOST_PROJECT_ID: { label: "PostMyPost Project ID", placeholder: "331831" },
           INSTAGRAM_URL: { label: "Source Instagram Account URL", placeholder: "https://instagram.com/username" },
-          CLOUDINARY_CLOUD_NAME: { label: "Cloudinary Cloud Name", placeholder: "your_cloud_name" },
-          CLOUDINARY_API_KEY: { label: "Cloudinary API Key", placeholder: "..." },
-          CLOUDINARY_API_SECRET: { label: "Cloudinary API Secret", placeholder: "..." },
-          CLOUDINARY_REG_DATE: { label: "Cloudinary Registration Date (YYYY-MM-DD)", placeholder: "2025-12-22" }
         },
         models: {
           "gpt-6.1-terra": "GPT-6.1 Terra (Recommended for posts)",
@@ -175,11 +166,6 @@ export const translations = {
       requestsPerMonth: "Запросов к Instagram за месячный период",
       outOf: "из",
       willUpdate: "Обновится",
-      noData: "Нет данных",
-      slideshowCredits: "Кредиты на слайдшоу за месячный период",
-      plan: "План",
-      creditsUsed: "Кредитов израсходовано",
-      regDateNotSet: "Дата регистрации не задана в настройках",
       tabs: {
         dashboard: "Дашборд",
         settings: "Настройки"
@@ -203,10 +189,6 @@ export const translations = {
           POSTMYPOST_TOKEN: { label: "PostMyPost Токен (Bearer Auth)", placeholder: "..." },
           POSTMYPOST_PROJECT_ID: { label: "PostMyPost ID Проекта", placeholder: "331831" },
           INSTAGRAM_URL: { label: "Ссылка на Instagram аккаунт источник", placeholder: "https://instagram.com/username" },
-          CLOUDINARY_CLOUD_NAME: { label: "Cloudinary Cloud Name", placeholder: "your_cloud_name" },
-          CLOUDINARY_API_KEY: { label: "Cloudinary API Ключ", placeholder: "..." },
-          CLOUDINARY_API_SECRET: { label: "Cloudinary API Секрет", placeholder: "..." },
-          CLOUDINARY_REG_DATE: { label: "Cloudinary дата регистрации (ГГГГ-ММ-ДД)", placeholder: "2025-12-22" }
         },
         models: {
           "gpt-6.1-terra": "GPT-6.1 Terra (Рекомендуется для постов)",

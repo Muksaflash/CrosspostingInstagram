@@ -218,6 +218,19 @@ async function openModelSettings(app) {
 const selectorIn = tree => findNodes(tree, node => node.type === modelSelector)[0];
 const alertIn = tree => findNodes(tree, node => node.props.role === 'alert')[0]?.props.children;
 
+test('RU and EN settings render only the remaining integration fields', async () => {
+  for (const language of ['ru', 'en']) {
+    const app = harness(language);
+    const tree = await openModelSettings(app);
+    const labels = findNodes(tree, node => node.type === 'label').map(node => node.props.children);
+    const fields = app.words.settingsText.fields;
+    const integrations = ['OPENAI_MODEL', 'OPENAI_API_KEY', 'APIFY_TOKEN', 'RAPIDAPI_KEY',
+      'POSTMYPOST_TOKEN', 'POSTMYPOST_PROJECT_ID', 'INSTAGRAM_URL'];
+    assert.deepEqual(Object.keys(fields), integrations);
+    assert.deepEqual(labels, integrations.map(key => fields[key].label));
+  }
+});
+
 for (const writeFirst of [false, true]) {
   test(`tab refresh cannot overwrite Luna when the stale read settles ${writeFirst ? 'after' : 'before'} the write`, async () => {
     const app = harness('en', { deferWrites: true });
@@ -322,4 +335,46 @@ test('Firestore write errors reach the caller for model settings without changin
   });
   await assert.rejects(actions.saveUserSetting('OPENAI_MODEL', selectedModel), /OPENAI_MODEL_SAVE_FAILED/);
   await actions.saveUserSetting('LANGUAGE', 'ru');
+});
+
+test('legacy Cloudinary settings are never returned or rewritten, and Instagram quota is preserved', async () => {
+  const retired = ['CLOUD_NAME', 'API_KEY', 'API_SECRET', 'REG_DATE'].map(field => `CLOUDINARY_${field}`);
+  const settings = { RAPIDAPI_KEY: 'fixture', POSTMYPOST_PROJECT_ID: '321' };
+  const resetEpochMs = new Date(2026, 0, 15).getTime();
+  let quotaReads = 0;
+  let writes = 0;
+  const firestore = {
+    collection(name) {
+      assert.equal(name, 'users');
+      return { doc: () => ({ collection: name => {
+        if (name === 'settings') return {
+          get: async () => ({ forEach: cb => {
+            for (const id of retired) cb({ id, data: () => assert.fail('Legacy value should not be read') });
+            for (const [id, value] of Object.entries(settings)) cb({ id, data: () => ({ value }) });
+          } }),
+          doc: () => { writes++; assert.fail('Legacy setting should not be accessed for a write'); },
+        };
+        assert.equal(name, 'cache');
+        return { doc: id => {
+          assert.equal(id, 'instagramQuota');
+          return { get: async () => {
+            quotaReads++;
+            return { exists: true, data: () => ({ limit: 1000, remaining: 42, resetEpochMs }) };
+          } };
+        } };
+      } }) };
+    },
+  };
+  const actions = load('src/app/actions.ts', {
+    '@/auth': { auth: async () => ({ user: { email: 'fixture@example.invalid' } }) },
+    '@/lib/firebase-admin': { firestore },
+    'firebase-admin/firestore': {}, 'next/cache': {}, 'next/headers': {},
+  });
+  assert.deepEqual(await actions.getUserSettings(), settings);
+  for (const key of retired) await assert.rejects(actions.saveUserSetting(key, 'fixture'), /SETTING_REMOVED/);
+  assert.equal(writes, 0);
+  assert.deepEqual(await actions.getQuotas(), { instagram: { limit: 1000, remaining: 42 }, instagramRefreshDate: '15.01' });
+  settings.APIFY_TOKEN = 'fixture';
+  assert.deepEqual(await actions.getQuotas(), { instagram: null, instagramRefreshDate: null });
+  assert.equal(quotaReads, 1);
 });

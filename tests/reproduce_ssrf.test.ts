@@ -1,97 +1,54 @@
-import { describe, it } from 'node:test';
-import assert from 'node:assert';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { test } from 'node:test';
+import type { NextRequest } from 'next/server';
 
-// Mock NextResponse
-class MockNextResponse {
-  status: number;
-  body: any;
-  headers: Map<string, string>;
+const require = createRequire(import.meta.url);
+const ts: typeof import('typescript') = require('typescript');
+const source = readFileSync(new URL('../src/app/api/proxy-image/route.ts', import.meta.url), 'utf8');
+const { outputText } = ts.transpileModule(source, {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+});
+const exportsObject: { GET?: (request: NextRequest) => Promise<Response> } = {};
+new Function('require', 'exports', outputText)(require, exportsObject);
+const GET = exportsObject.GET!;
 
-  constructor(body: any, init?: any) {
-    this.body = body;
-    this.status = init?.status || 200;
-    this.headers = new Map(Object.entries(init?.headers || {}));
-  }
+function request(sourceUrl?: string) {
+  const nextUrl = new URL('http://localhost:3000/api/proxy-image');
+  if (sourceUrl !== undefined) nextUrl.searchParams.set('url', sourceUrl);
+  return { nextUrl } as NextRequest;
 }
 
-// Simple imitation of the GET handler logic for testing purposes
-// We'll update this once we have the actual implementation to verify
-async function mockGET(request: { nextUrl: URL }) {
-  const url = request.nextUrl.searchParams.get("url");
+test('non-allowed proxy sources are rejected without fetching', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => { assert.fail('Unexpected fetch'); });
+  t.mock.method(console, 'warn', () => {});
+  for (const url of [
+    'http://localhost:8080/secret',
+    'http://169.254.169.254/latest/meta-data/',
+    'https://unlisted.example/image.jpg',
+    'https://res.cloudinary.com/demo/image/upload/sample.jpg',
+    'https://cdninstagram.com.not-allowed.example/image.jpg',
+  ]) assert.equal((await GET(request(url))).status, 403, url);
+  assert.equal((await GET(request('not-a-url'))).status, 400);
+  assert.equal((await GET(request())).status, 400);
+  assert.equal(fetch.mock.callCount(), 0);
+});
 
-  if (!url) {
-    return new MockNextResponse("Missing URL", { status: 400 });
+test('the actual proxy still serves both supported CDNs without following redirects', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', async (_url: RequestInfo | URL, options?: RequestInit) => {
+    assert.equal(options?.redirect, 'error');
+    return new Response('fixture', { headers: { 'content-type': 'image/jpeg' } });
+  });
+  const urls = [
+    'https://scontent.cdninstagram.com/image.jpg',
+    'https://instagram.fmnl9-2.fna.fbcdn.net/image.jpg',
+  ];
+  for (const url of urls) {
+    const response = await GET(request(url));
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), 'image/jpeg');
+    assert.equal(await response.text(), 'fixture');
   }
-
-  // ALLOWED_DOMAINS should match what we implement in the route
-  const ALLOWED_DOMAINS = ["cdninstagram.com", "fbcdn.net", "res.cloudinary.com"];
-
-  try {
-    const parsedUrl = new URL(url);
-    const hostname = parsedUrl.hostname;
-
-    const isAllowed = ALLOWED_DOMAINS.some(domain =>
-      hostname === domain || hostname.endsWith("." + domain)
-    );
-
-    if (!isAllowed) {
-      return new MockNextResponse("Forbidden", { status: 403 });
-    }
-
-    // In a real scenario, it would then call fetch(url)
-    return new MockNextResponse("OK", { status: 200 });
-  } catch (error) {
-    return new MockNextResponse("Invalid URL", { status: 400 });
-  }
-}
-
-describe('Image Proxy SSRF Protection Logic', () => {
-  it('should block requests to localhost', async () => {
-    const request = { nextUrl: new URL('http://localhost:3000/api/proxy-image?url=http://localhost:8080/secret') };
-    const response = await mockGET(request);
-
-    assert.strictEqual(response.status, 403, 'Should return 403 Forbidden for localhost');
-  });
-
-  it('should block requests to internal IP addresses', async () => {
-    const request = { nextUrl: new URL('http://localhost:3000/api/proxy-image?url=http://169.254.169.254/latest/meta-data/') };
-    const response = await mockGET(request);
-
-    assert.strictEqual(response.status, 403, 'Should return 403 Forbidden for metadata service');
-  });
-
-  it('should block requests to non-whitelisted external domains', async () => {
-    const request = { nextUrl: new URL('http://localhost:3000/api/proxy-image?url=https://malicious-site.com/image.jpg') };
-    const response = await mockGET(request);
-
-    assert.strictEqual(response.status, 403, 'Should return 403 Forbidden for non-whitelisted domains');
-  });
-
-  it('should allow requests to whitelisted domains (cdninstagram.com)', async () => {
-    const request = { nextUrl: new URL('http://localhost:3000/api/proxy-image?url=https://scontent.cdninstagram.com/v/t51.2885-15/e35/image.jpg') };
-    const response = await mockGET(request);
-
-    assert.strictEqual(response.status, 200, 'Should return 200 for cdninstagram.com');
-  });
-
-  it('should allow requests to whitelisted domains (fbcdn.net)', async () => {
-    const request = { nextUrl: new URL('http://localhost:3000/api/proxy-image?url=https://instagram.fmnl9-2.fna.fbcdn.net/image.jpg') };
-    const response = await mockGET(request);
-
-    assert.strictEqual(response.status, 200, 'Should return 200 for fbcdn.net');
-  });
-
-  it('should allow requests to whitelisted domains (res.cloudinary.com)', async () => {
-    const request = { nextUrl: new URL('http://localhost:3000/api/proxy-image?url=https://res.cloudinary.com/demo/image/upload/sample.jpg') };
-    const response = await mockGET(request);
-
-    assert.strictEqual(response.status, 200, 'Should return 200 for res.cloudinary.com');
-  });
-
-  it('should handle malformed URLs gracefully', async () => {
-    const request = { nextUrl: new URL('http://localhost:3000/api/proxy-image?url=not-a-url') };
-    const response = await mockGET(request);
-
-    assert.strictEqual(response.status, 400, 'Should return 400 for malformed URL');
-  });
+  assert.deepEqual(fetch.mock.calls.map(call => call.arguments[0]), urls);
 });

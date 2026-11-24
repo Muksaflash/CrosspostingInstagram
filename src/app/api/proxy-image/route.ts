@@ -8,7 +8,7 @@ export async function GET(request: NextRequest) {
   }
 
   // Security: Only allow proxying from known CDN domains to prevent SSRF
-  const ALLOWED_DOMAINS = ["cdninstagram.com", "fbcdn.net", "res.cloudinary.com"];
+  const ALLOWED_DOMAINS = ["cdninstagram.com", "fbcdn.net"];
 
   try {
     const parsedUrl = new URL(url);
@@ -28,6 +28,7 @@ export async function GET(request: NextRequest) {
 
   try {
     const response = await fetch(url, {
+      redirect: "error",
       headers: {
         // Many CDNs block requests without an accept header or standard user agent
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",

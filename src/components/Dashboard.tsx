@@ -21,11 +21,13 @@ registerLocale("ru", ruLocale);
 registerLocale("en", enLocale);
 
 
-function QuotaWidget({ quotas, fetchQuotas, loading }: any) {
+function QuotaWidget({ quotas, fetchQuotas, loading }: {
+  quotas: Awaited<ReturnType<typeof getQuotas>> | null; fetchQuotas: () => Promise<void>; loading: boolean;
+}) {
   const { t } = useLanguage();
   const [isOpen, setIsOpen] = useState(false);
 
-  if (!quotas || (!quotas.instagram && !quotas.slideshow)) return null;
+  if (!quotas?.instagram) return null;
 
   return (
     <div className="bg-white dark:bg-zinc-900 rounded-xl shadow-sm mb-6 border border-gray-100 dark:border-zinc-800 overflow-hidden">
@@ -39,16 +41,9 @@ function QuotaWidget({ quotas, fetchQuotas, loading }: any) {
           </h2>
           {!isOpen && (
             <div className="flex gap-3 text-xs font-medium text-gray-500 dark:text-gray-400">
-              {quotas.instagram && (
-                <span className="bg-gray-100 dark:bg-zinc-800 px-2 py-1 rounded">
-                  Insta: {quotas.instagram.limit - quotas.instagram.remaining} / {quotas.instagram.limit}
-                </span>
-              )}
-              {quotas.slideshow && (
-                <span className="bg-gray-100 dark:bg-zinc-800 px-2 py-1 rounded">
-                  Slide: {quotas.slideshow.credits_usage} / {quotas.slideshow.credits_limit}
-                </span>
-              )}
+              <span className="bg-gray-100 dark:bg-zinc-800 px-2 py-1 rounded">
+                Insta: {quotas.instagram.limit - quotas.instagram.remaining} / {quotas.instagram.limit}
+              </span>
             </div>
           )}
         </div>
@@ -72,44 +67,13 @@ function QuotaWidget({ quotas, fetchQuotas, loading }: any) {
 
       {isOpen && (
         <div className="p-4 pt-0 border-t border-gray-100 dark:border-zinc-800">
-          <div className="grid md:grid-cols-2 gap-4 mt-4">
-            {/* Instagram */}
-            <div className="border rounded-lg overflow-hidden">
-              <div className="bg-[#2D5A40] text-white px-4 py-2 font-medium text-sm">
-                {t('dashboard', 'requestsPerMonth')}
-              </div>
-              <div className="p-4 space-y-1 text-sm bg-gray-50 dark:bg-zinc-800 min-h-[100px]">
-                {quotas.instagram ? (
-                  <>
-                    <p className="text-gray-900 dark:text-gray-100">{quotas.instagram.limit - quotas.instagram.remaining} {t('dashboard', 'outOf')} {quotas.instagram.limit}</p>
-                    {quotas.instagramRefreshDate && <p className="text-gray-600 dark:text-gray-400">{t('dashboard', 'willUpdate')} {quotas.instagramRefreshDate}</p>}
-                  </>
-                ) : (
-                  <p className="text-gray-500 dark:text-gray-400">{t('dashboard', 'noData')}</p>
-                )}
-              </div>
+          <div className="mt-4 overflow-hidden rounded-lg border">
+            <div className="bg-[#2D5A40] text-white px-4 py-2 font-medium text-sm">
+              {t('dashboard', 'requestsPerMonth')}
             </div>
-
-            {/* Slideshow */}
-            <div className="border rounded-lg overflow-hidden">
-              <div className="bg-[#2D5A40] text-white px-4 py-2 font-medium text-sm">
-                {t('dashboard', 'slideshowCredits')}
-              </div>
-              <div className="p-4 space-y-1 text-sm bg-gray-50 dark:bg-zinc-800 min-h-[100px]">
-                {quotas.slideshow ? (
-                  <>
-                    <p className="text-gray-900 dark:text-gray-100">{t('dashboard', 'plan')}: {quotas.slideshow.plan}</p>
-                    <p className="text-gray-900 dark:text-gray-100">
-                      {t('dashboard', 'creditsUsed')}: {quotas.slideshow.credits_limit > 0 ? Math.round((quotas.slideshow.credits_usage / quotas.slideshow.credits_limit) * 100) : 0}%
-                      ({quotas.slideshow.credits_usage} {t('dashboard', 'outOf')} {quotas.slideshow.credits_limit})
-                    </p>
-                    {quotas.slideshowRefreshDate && <p className="text-gray-600 dark:text-gray-400">{t('dashboard', 'willUpdate')} {quotas.slideshowRefreshDate}</p>}
-                    {!quotas.slideshowRefreshDate && <p className="text-gray-400 text-xs">{t('dashboard', 'regDateNotSet')}</p>}
-                  </>
-                ) : (
-                  <p className="text-gray-500 dark:text-gray-400">Нет данных</p>
-                )}
-              </div>
+            <div className="p-4 space-y-1 text-sm bg-gray-50 dark:bg-zinc-800">
+              <p className="text-gray-900 dark:text-gray-100">{quotas.instagram.limit - quotas.instagram.remaining} {t('dashboard', 'outOf')} {quotas.instagram.limit}</p>
+              {quotas.instagramRefreshDate && <p className="text-gray-600 dark:text-gray-400">{t('dashboard', 'willUpdate')} {quotas.instagramRefreshDate}</p>}
             </div>
           </div>
         </div>
@@ -141,7 +105,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
   const [autoPostSaving, setAutoPostSaving] = useState(false);
   const [pinterestLink, setPinterestLink] = useState<string>("");
 
-  const [quotas, setQuotas] = useState<any>(null);
+  const [quotas, setQuotas] = useState<Awaited<ReturnType<typeof getQuotas>> | null>(null);
   const [quotaLoading, setQuotaLoading] = useState(false);
 
   const [apiKeys, setApiKeys] = useState({
@@ -151,10 +115,6 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
     POSTMYPOST_TOKEN: '',
     POSTMYPOST_PROJECT_ID: '',
     INSTAGRAM_URL: '',
-    CLOUDINARY_CLOUD_NAME: '',
-    CLOUDINARY_API_KEY: '',
-    CLOUDINARY_API_SECRET: '',
-    CLOUDINARY_REG_DATE: '',
     OPENAI_MODEL: '',
     MAIN_PROMPT: 'Ты маркетолог, который адаптирует тексты постов под разные соцсети. Если в посте есть ссылка на сайт курса то вставляй всегда эту...',
     CUSTOM_PROMPTS: '{}'
@@ -220,10 +180,6 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
         POSTMYPOST_TOKEN: settings.POSTMYPOST_TOKEN || '',
         POSTMYPOST_PROJECT_ID: settings.POSTMYPOST_PROJECT_ID || '',
         INSTAGRAM_URL: settings.INSTAGRAM_URL || '',
-        CLOUDINARY_CLOUD_NAME: settings.CLOUDINARY_CLOUD_NAME || '',
-        CLOUDINARY_API_KEY: settings.CLOUDINARY_API_KEY || '',
-        CLOUDINARY_API_SECRET: settings.CLOUDINARY_API_SECRET || '',
-        CLOUDINARY_REG_DATE: settings.CLOUDINARY_REG_DATE || '',
         OPENAI_MODEL: model,
         MAIN_PROMPT: settings.MAIN_PROMPT || 'Ты маркетолог, который адаптирует тексты постов под разные соцсети. Если в посте есть ссылка на сайт курса то вставляй всегда эту...',
         CUSTOM_PROMPTS: settings.CUSTOM_PROMPTS || '{}'
@@ -1094,10 +1050,6 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
                 { id: 'POSTMYPOST_TOKEN', label: 'PostMyPost Token (Bearer Auth)', placeholder: '...' },
                 { id: 'POSTMYPOST_PROJECT_ID', label: 'PostMyPost Project ID', placeholder: '331831' },
                 { id: 'INSTAGRAM_URL', label: 'Source Instagram Account URL', placeholder: 'https://instagram.com/username' },
-                { id: 'CLOUDINARY_CLOUD_NAME', label: 'Cloudinary Cloud Name', placeholder: 'your_cloud_name' },
-                { id: 'CLOUDINARY_API_KEY', label: 'Cloudinary API Key', placeholder: '...' },
-                { id: 'CLOUDINARY_API_SECRET', label: 'Cloudinary API Secret', placeholder: '...' },
-                  { id: 'CLOUDINARY_REG_DATE', label: 'Cloudinary дата регистрации (ГГГГ-ММ-ДД)', placeholder: '2025-12-22' },
               ].map((field) => (
                 <div key={field.id} className="grid gap-2">
                   <label className="text-sm font-medium">{t('dashboard', `settingsText.fields.${field.id}.label`)}</label>
