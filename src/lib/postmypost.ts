@@ -288,18 +288,27 @@ export async function uploadFileToPostMyPost(
 export async function uploadMediaUrlsToPostMyPost(
   urls: string[],
   token: string,
-  projectId: number
+  projectId: number,
+  localFilesByIndex?: Map<number, string>
 ): Promise<PostMyPostFileId[]> {
   const ids: PostMyPostFileId[] = [];
-  const validUrls = urls.filter(url => !!url);
+  const indexedEntries = urls
+    .map((url, index) => ({ url, index }))
+    .filter((entry) => Boolean(entry.url));
 
-  for (let index = 0; index < validUrls.length; index++) {
-    const url = validUrls[index];
-    const isVideo = url.toLowerCase().split('?')[0].match(/\.(mp4|mov|avi|webm)$/);
+  for (let pos = 0; pos < indexedEntries.length; pos++) {
+    const { url, index } = indexedEntries[pos];
+    const localFilePath = localFilesByIndex?.get(index);
+    const isVideo = Boolean(localFilePath) || Boolean(url.toLowerCase().split('?')[0].match(/\.(mp4|mov|avi|webm)$/));
     const fileName = `media_${Date.now()}_${index}${isVideo ? '.mp4' : '.jpg'}`;
-    ids.push(await uploadMediaToPostMyPost({ url, fileName }, token, projectId));
 
-    if (index < validUrls.length - 1) {
+    if (localFilePath) {
+      ids.push(await uploadFileToPostMyPost(localFilePath, token, projectId, fileName));
+    } else {
+      ids.push(await uploadMediaToPostMyPost({ url, fileName }, token, projectId));
+    }
+
+    if (pos < indexedEntries.length - 1) {
       await sleep(UPLOAD_BETWEEN_FILES_DELAY_MS);
     }
   }

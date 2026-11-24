@@ -10,6 +10,10 @@ export async function GET() {
     }
 
     const settings = await getUserSettings();
+    if (!settings) {
+      console.warn('postmypost_accounts_route', { stage: 'settings', httpStatus: 503 });
+      return NextResponse.json({ code: 'ACCOUNTS_SETTINGS_UNAVAILABLE' }, { status: 503 });
+    }
     const token = settings?.POSTMYPOST_TOKEN;
     const projectId = settings?.POSTMYPOST_PROJECT_ID;
 
@@ -20,8 +24,9 @@ export async function GET() {
       );
     }
 
-    const res = await fetch(`https://api.postmypost.io/v4.1/accounts?project_id=${projectId}`, {
+    const res = await fetch(`https://api.postmypost.io/v4.1/accounts?project_id=${encodeURIComponent(projectId)}`, {
       method: 'GET',
+      redirect: 'error',
       headers: {
         'Authorization': `Bearer ${token}`,
         'Accept': 'application/json',
@@ -29,14 +34,15 @@ export async function GET() {
     });
 
     if (!res.ok) {
-       const errBody = await res.text();
-       throw new Error(`PostMyPost API Error: ${res.status} ${errBody}`);
+      void res.body?.cancel().catch(() => {});
+      console.warn('postmypost_accounts_provider', { operation: 'accounts', httpStatus: res.status });
+      return NextResponse.json({ code: 'ACCOUNTS_PROVIDER_UNAVAILABLE' }, { status: 502 });
     }
 
     const data = await res.json();
     return NextResponse.json(data);
-  } catch (error: any) {
-    console.error("PostMyPost Fetch Error:", error);
+  } catch {
+    console.warn('postmypost_accounts_route', { stage: 'request', httpStatus: 500 });
     return new NextResponse("Internal Server Error", { status: 500 });
   }
 }

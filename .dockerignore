@@ -21,6 +21,7 @@ tests
 update-secrets.js
 CRON_SETUP.md
 README.md
+AGENTS.md
 .git
 .gitignore
 .gcloudignore

@@ -7,10 +7,13 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "test:openai-models": "node --test tests/openai-models.test.mjs",
+    "test:dashboard-settings": "node --test tests/dashboard-settings.test.mjs",
+    "test:apify": "node --test tests/apify.test.mjs",
     "test:rapidapi-regression": "node --experimental-test-module-mocks --test tests/rapidapi-overuse.test.mjs"
   },
   "dependencies": {
-    "@auth/firebase-adapter": "^2.11.1",
+    "@auth/firebase-adapter": "2.11.3",
     "cloudinary": "^2.9.0",
     "clsx": "^2.1.1",
     "date-fns": "^4.1.0",
@@ -18,8 +21,8 @@
     "firebase-admin": "^13.6.1",
     "framer-motion": "^12.34.2",
     "lucide-react": "^0.575.0",
-    "next": "16.1.6",
-    "next-auth": "^5.0.0-beta.30",
+    "next": "16.3.3",
+    "next-auth": "5.0.0-beta.32",
     "next-themes": "^0.4.6",
     "react": "19.2.3",
     "react-datepicker": "^9.1.0",
@@ -35,7 +38,7 @@
     "@types/react-dom": "^19",
     "@types/uuid": "^10.0.0",
     "eslint": "^9",
-    "eslint-config-next": "16.1.6",
+    "eslint-config-next": "16.3.3",
     "tailwindcss": "^4",
     "typescript": "^5.3.3"
   }

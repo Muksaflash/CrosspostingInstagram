@@ -1,4 +1,5 @@
 import { shortenContentToLimits } from "@/lib/openai";
+import { DEFAULT_OPENAI_MODEL } from "@/lib/openaiModels";
 import {
   enforceTextLimits,
   formatOverflow,
@@ -15,6 +16,7 @@ export interface EnsurePublicationTextInput {
   openAiKey?: string;
   model?: string;
   logContext?: string;
+  signal?: AbortSignal;
 }
 
 export interface EnsurePublicationTextResult {
@@ -93,12 +95,14 @@ export async function ensurePublicationTextLimits(
         platformLabel: limits.label,
         titleLimit: limitLabel(limits.titleMax, limits.titleUnit),
         contentLimit: limitLabel(limits.contentMax, limits.contentUnit),
-        model: input.model || "gpt-5.4",
+        model: input.model || DEFAULT_OPENAI_MODEL,
         apiKey: input.openAiKey,
+        ...(input.signal ? { signal: input.signal } : {}),
       });
       title = shortened.title || title;
       content = shortened.text || content;
     } catch (err: unknown) {
+      input.signal?.throwIfAborted();
       const message = err instanceof Error ? err.message : String(err);
       console.error(`Failed to shorten text for ${limits.label}${context}:`, message);
     }

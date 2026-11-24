@@ -30,7 +30,8 @@ export const translations = {
         fields: {
           OPENAI_MODEL: { label: "OpenAI Model" },
           OPENAI_API_KEY: { label: "OpenAI API Key", placeholder: "sk-proj-..." },
-          RAPIDAPI_KEY: { label: "RapidAPI Key (Instagram Data)", placeholder: "..." },
+          APIFY_TOKEN: { label: "Apify Token (Instagram — primary)", placeholder: "apify_api_..." },
+          RAPIDAPI_KEY: { label: "RapidAPI Key (Legacy fallback if Apify is empty)", placeholder: "..." },
           POSTMYPOST_TOKEN: { label: "PostMyPost Token (Bearer Auth)", placeholder: "..." },
           POSTMYPOST_PROJECT_ID: { label: "PostMyPost Project ID", placeholder: "331831" },
           INSTAGRAM_URL: { label: "Source Instagram Account URL", placeholder: "https://instagram.com/username" },
@@ -40,13 +41,16 @@ export const translations = {
           CLOUDINARY_REG_DATE: { label: "Cloudinary Registration Date (YYYY-MM-DD)", placeholder: "2025-12-22" }
         },
         models: {
-          "gpt-5.4": "gpt-5.4 (Recommended)",
-          "gpt-5.4-thinking": "gpt-5.4 thinking (Balanced reasoning)",
-          "gpt-5.2": "gpt-5.2",
-          "gpt-5.2-thinking": "gpt-5.2 thinking (Balanced reasoning)",
-          "gpt-5": "gpt-5 (Fast)",
-          "gpt-5-mini": "gpt-5 mini (Cheap)",
-          "gpt-5-nano": "gpt-5 nano (Cheapest)"
+          "gpt-6.1-terra": "GPT-6.1 Terra (Recommended for posts)",
+          "gpt-6-luna": "GPT-6 Luna (Economical)",
+          "gpt-6.1-sol": "GPT-6.1 Sol (Complex instructions · medium reasoning)",
+          "gpt-5.4": "GPT-5.4 (Previous generation · reserve)",
+          "gpt-5.4-thinking": "GPT-5.4 (Previous generation · medium reasoning)",
+          "gpt-5.2": "GPT-5.2 (Legacy)",
+          "gpt-5.2-thinking": "GPT-5.2 (Legacy · medium reasoning)",
+          "gpt-5": "GPT-5 (Legacy)",
+          "gpt-5-mini": "GPT-5 mini (Legacy)",
+          "gpt-5-nano": "GPT-5 nano (Legacy)"
         },
         mainPromptLabel: "Main Prompt",
         mainPromptPlaceholder: "Marketer instruction...",
@@ -61,6 +65,13 @@ export const translations = {
       postPreview: "Post preview",
       postTextPlaceholder: "Instagram post text...",
       adaptBtn: "Adapt for Networks",
+      settingsLoad: {
+        loading: "Loading settings…",
+        error: "Could not load settings. Try loading them again before adapting text.",
+        retry: "Reload settings",
+        modelSaveError: "Could not save the selected model. Your choice is still active in this tab.",
+        retryModelSave: "Retry saving model",
+      },
       noPostLoaded: "No post loaded",
       postTypes: {
         image: "Image",
@@ -187,7 +198,8 @@ export const translations = {
         fields: {
           OPENAI_MODEL: { label: "Модель OpenAI" },
           OPENAI_API_KEY: { label: "OpenAI API Ключ", placeholder: "sk-proj-..." },
-          RAPIDAPI_KEY: { label: "RapidAPI Ключ (Instagram Data)", placeholder: "..." },
+          APIFY_TOKEN: { label: "Токен Apify (Instagram — основной)", placeholder: "apify_api_..." },
+          RAPIDAPI_KEY: { label: "RapidAPI Ключ (резерв, если не задан Apify)", placeholder: "..." },
           POSTMYPOST_TOKEN: { label: "PostMyPost Токен (Bearer Auth)", placeholder: "..." },
           POSTMYPOST_PROJECT_ID: { label: "PostMyPost ID Проекта", placeholder: "331831" },
           INSTAGRAM_URL: { label: "Ссылка на Instagram аккаунт источник", placeholder: "https://instagram.com/username" },
@@ -197,13 +209,16 @@ export const translations = {
           CLOUDINARY_REG_DATE: { label: "Cloudinary дата регистрации (ГГГГ-ММ-ДД)", placeholder: "2025-12-22" }
         },
         models: {
-          "gpt-5.4": "gpt-5.4 (Рекомендуется)",
-          "gpt-5.4-thinking": "gpt-5.4 thinking (Сбалансированное рассуждение)",
-          "gpt-5.2": "gpt-5.2",
-          "gpt-5.2-thinking": "gpt-5.2 thinking (Сбалансированное рассуждение)",
-          "gpt-5": "gpt-5 (Быстрый)",
-          "gpt-5-mini": "gpt-5 mini (Дешевый)",
-          "gpt-5-nano": "gpt-5 nano (Самый дешевый)"
+          "gpt-6.1-terra": "GPT-6.1 Terra (Рекомендуется для постов)",
+          "gpt-6-luna": "GPT-6 Luna (Экономичная)",
+          "gpt-6.1-sol": "GPT-6.1 Sol (Сложные инструкции · среднее рассуждение)",
+          "gpt-5.4": "GPT-5.4 (Предыдущее поколение · резерв)",
+          "gpt-5.4-thinking": "GPT-5.4 (Предыдущее поколение · среднее рассуждение)",
+          "gpt-5.2": "GPT-5.2 (Прежняя)",
+          "gpt-5.2-thinking": "GPT-5.2 (Прежняя · среднее рассуждение)",
+          "gpt-5": "GPT-5 (Прежняя)",
+          "gpt-5-mini": "GPT-5 mini (Прежняя)",
+          "gpt-5-nano": "GPT-5 nano (Прежняя)"
         },
         mainPromptLabel: "Основной Промпт (Main Prompt)",
         mainPromptPlaceholder: "Инструкция маркетолога...",
@@ -218,6 +233,13 @@ export const translations = {
       postPreview: "Превью поста",
       postTextPlaceholder: "Текст поста из Instagram...",
       adaptBtn: "Адаптировать для соцсетей",
+      settingsLoad: {
+        loading: "Загрузка настроек…",
+        error: "Не удалось загрузить настройки. Повторите загрузку перед адаптацией текста.",
+        retry: "Загрузить настройки снова",
+        modelSaveError: "Не удалось сохранить выбранную модель. В этой вкладке она по-прежнему используется.",
+        retryModelSave: "Повторить сохранение модели",
+      },
       noPostLoaded: "Пост не загружен",
       postTypes: {
         image: "Изображение",

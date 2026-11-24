@@ -121,7 +121,15 @@ export interface InstagramPost {
   imageUrl: string;
   postUrl: string;
   takenAt: number;
+  instagramMediaId?: string;
+  mediaAudioUrls?: Array<string | null>;
 }
+
+export type PreparedInstagramMedia = {
+  mediaUrls: string[];
+  localFilesByIndex: Map<number, string>;
+  cleanup: () => Promise<void>;
+};
 
 export interface InstagramQuota {
   limit: number;
@@ -256,12 +264,14 @@ async function areSuspiciousInstagramMediaUrlsAudioSafe(mediaUrls: string[]): Pr
 }
 
 export function getInstagramShortcodeFromIdentity(postKey: unknown, postUrl: unknown): string {
-  const key = typeof postKey === 'string' ? postKey.trim() : '';
-  if (key && !key.startsWith('takenAt_') && /^[A-Za-z0-9_-]+$/.test(key)) return key;
-
   const url = typeof postUrl === 'string' ? postUrl : '';
-  const match = url.match(/instagram\.com\/(?:reel|p|tv)\/([A-Za-z0-9_-]+)/i);
-  return match?.[1] || '';
+  const match = url.match(/instagram\.com\/(?:[A-Za-z0-9._]+\/)?(?:reel|reels|p|tv)\/([A-Za-z0-9_-]+)/i);
+  if (match?.[1]) return match[1];
+
+  const key = typeof postKey === 'string' ? postKey.trim() : '';
+  if (key && !key.startsWith('takenAt_') && !/^\d+$/.test(key) && /^[A-Za-z0-9_-]+$/.test(key)) return key;
+
+  return '';
 }
 
 function scoreMediaCandidate(url: string, extension: string): number {
@@ -467,6 +477,109 @@ export async function resolveInstagramAudioSafeMediaUrls({
   }
 
   throw new Error('Instagram returned a video-only media file. Please fetch the post again or try later.');
+}
+
+export async function prepareInstagramMediaForPublish(params: {
+  mediaUrls: string[];
+  mediaAudioUrls?: Array<string | null>;
+  apifyToken?: string;
+  rapidApiKey?: string;
+  postKey?: unknown;
+  postUrl?: unknown;
+  retryShortcode?: boolean;
+}): Promise<PreparedInstagramMedia> {
+  const { mediaUrls, mediaAudioUrls, apifyToken, rapidApiKey, postKey, postUrl, retryShortcode = true } = params;
+  const trimmedApifyToken = apifyToken?.trim() || '';
+  const hasProvidedAudioUrls = Boolean(mediaAudioUrls?.some((u) => typeof u === 'string' && u.trim().length > 0));
+
+  if (!trimmedApifyToken && !hasProvidedAudioUrls) {
+    const safeUrls = await resolveInstagramAudioSafeMediaUrls({
+      mediaUrls,
+      rapidApiKey,
+      postKey,
+      postUrl,
+      retryShortcode,
+    });
+    return {
+      mediaUrls: safeUrls,
+      localFilesByIndex: new Map(),
+      cleanup: async () => undefined,
+    };
+  }
+
+  const resolvedUrls = [...mediaUrls];
+  const localFilesByIndex = new Map<number, string>();
+  const cleanups: Array<() => Promise<void>> = [];
+  const cleanup = async () => {
+    await Promise.all(cleanups.map((fn) => fn().catch(() => undefined)));
+  };
+
+  let refreshedPost: InstagramPost | null = null;
+  let refreshAttempted = false;
+
+  try {
+    const { getInstagramPostByLinkViaApify, muxInstagramVideoAndAudio } = await import('@/lib/apify');
+
+    for (let i = 0; i < resolvedUrls.length; i++) {
+      let currentUrl = resolvedUrls[i];
+      if (!currentUrl) continue;
+
+      const ext = getUrlExtension(currentUrl);
+      if (!isVideoCandidate(currentUrl, ext)) continue;
+
+      let candidateAudioUrl = mediaAudioUrls?.[i]?.trim() || '';
+      if (!isLikelyInstagramVideoOnlyUrl(currentUrl) && !candidateAudioUrl) {
+        continue;
+      }
+
+      let hasAudio = await probeMediaHasAudio(currentUrl);
+      if (hasAudio === true) {
+        continue;
+      }
+
+      if ((!candidateAudioUrl || hasAudio === null) && trimmedApifyToken && !refreshAttempted) {
+        refreshAttempted = true;
+        const target =
+          (typeof postUrl === 'string' && postUrl.includes('instagram.com/') ? postUrl : '') ||
+          getInstagramShortcodeFromIdentity(postKey, postUrl);
+        if (target) {
+          try {
+            const refreshed = await getInstagramPostByLinkViaApify(target, trimmedApifyToken);
+            refreshedPost = refreshed.post;
+          } catch (err) {
+            console.error('[Instagram] Apify refresh before publish failed:', getErrorMessage(err));
+          }
+        }
+      }
+
+      if (refreshedPost && refreshedPost.mediaUrls[i]) {
+        currentUrl = refreshedPost.mediaUrls[i];
+        resolvedUrls[i] = currentUrl;
+        candidateAudioUrl = refreshedPost.mediaAudioUrls?.[i]?.trim() || candidateAudioUrl;
+        hasAudio = await probeMediaHasAudio(currentUrl);
+        if (hasAudio === true) {
+          continue;
+        }
+      }
+
+      if (!candidateAudioUrl) {
+        throw new Error('Instagram returned a video-only media file. Please fetch the post again or try later.');
+      }
+
+      const muxed = await muxInstagramVideoAndAudio(currentUrl, candidateAudioUrl);
+      cleanups.push(muxed.cleanup);
+      localFilesByIndex.set(i, muxed.filePath);
+    }
+
+    return {
+      mediaUrls: resolvedUrls,
+      localFilesByIndex,
+      cleanup,
+    };
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
 }
 
 function buildInstagramPost(item: InstagramApiItem, allItems: InstagramApiItem[]): InstagramPost {

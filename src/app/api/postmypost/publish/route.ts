@@ -4,7 +4,7 @@ import { getUserSettings } from "@/app/actions";
 import { uploadMediaUrlsToPostMyPost, uploadFileToPostMyPost, createPublication, getPostMyPostAccounts, type PostMyPostFileId } from "@/lib/postmypost";
 import { createSlideshowFile, type SlideshowFile } from "@/lib/slideshow";
 import { getPublicationTextLimitViolation } from "@/lib/publishingText";
-import { resolveInstagramAudioSafeMediaUrls } from "@/lib/instagram";
+import { prepareInstagramMediaForPublish, type PreparedInstagramMedia } from "@/lib/instagram";
 import { firestore } from "@/lib/firebase-admin";
 import { FieldValue } from "firebase-admin/firestore";
 import type { DocumentReference } from "firebase-admin/firestore";
@@ -76,16 +76,20 @@ function normalizePostIdentity(postKey: unknown, postUrl: unknown, mediaUrls: st
   return `media:${sha256(JSON.stringify(mediaUrls || []))}`;
 }
 
-async function resolveAudioSafeMediaUrls(
+async function prepareAudioSafeMedia(
   mediaUrls: string[],
+  mediaAudioUrls: Array<string | null> | undefined,
   settings: Record<string, string> | undefined,
   postKey: unknown,
   postUrl: unknown
-): Promise<string[]> {
+): Promise<PreparedInstagramMedia> {
   try {
-    return await resolveInstagramAudioSafeMediaUrls({
+    const apifyToken = settings?.APIFY_TOKEN?.trim() || "";
+    return await prepareInstagramMediaForPublish({
       mediaUrls,
-      rapidApiKey: settings?.RAPIDAPI_KEY,
+      mediaAudioUrls,
+      apifyToken: apifyToken || undefined,
+      rapidApiKey: apifyToken ? undefined : settings?.RAPIDAPI_KEY,
       postKey,
       postUrl,
     });
@@ -186,6 +190,7 @@ async function markPublicationLocks(
 export async function POST(req: Request) {
   let claimedLocks: PublicationCandidate[] = [];
   let publicationAttemptStarted = false;
+  let preparedMedia: PreparedInstagramMedia | null = null;
 
   try {
     const session = await auth();
@@ -194,6 +199,7 @@ export async function POST(req: Request) {
     const body = await req.json() as {
       networks?: PublishNetwork[];
       mediaUrls?: string[];
+      mediaAudioUrls?: Array<string | null>;
       originalCaption?: string;
       postAt?: string;
       postKey?: unknown;
@@ -203,6 +209,7 @@ export async function POST(req: Request) {
     };
     const { networks, originalCaption, postAt, postKey, postUrl } = body;
     let mediaUrls = body.mediaUrls;
+    let mediaAudioUrls = Array.isArray(body.mediaAudioUrls) ? body.mediaAudioUrls : undefined;
     const forceDuplicate = body.forceDuplicate === true;
     const rawForceAttemptId = typeof body.forceAttemptId === "string" ? body.forceAttemptId.trim() : "";
     const forceAttemptId = forceDuplicate
@@ -227,7 +234,21 @@ export async function POST(req: Request) {
     if (!mediaUrls || !mediaUrls.length) {
       return new NextResponse("No media provided", { status: 400 });
     }
-    mediaUrls = await resolveAudioSafeMediaUrls(mediaUrls, settings, postKey, postUrl);
+
+    if (!mediaAudioUrls && typeof postKey === "string" && postKey) {
+      try {
+        const cachedDoc = await firestore.collection("users").doc(userDataKey).collection("cache").doc("lastPost").get();
+        const cachedData = cachedDoc.exists ? cachedDoc.data() : null;
+        if (cachedData?.postKey === postKey && Array.isArray(cachedData.mediaAudioUrls)) {
+          mediaAudioUrls = cachedData.mediaAudioUrls;
+        }
+      } catch {
+        // Ignore optional cache read failure
+      }
+    }
+
+    preparedMedia = await prepareAudioSafeMedia(mediaUrls, mediaAudioUrls, settings || undefined, postKey, postUrl);
+    mediaUrls = preparedMedia.mediaUrls;
 
     const hasVideo = mediaUrls.some((u: string) => /\.(mp4|mov|avi|webm)(?:\?|$)/i.test(u));
     const hasImage = mediaUrls.some((u: string) => !/\.(mp4|mov|avi|webm)(?:\?|$)/i.test(u));
@@ -415,7 +436,7 @@ export async function POST(req: Request) {
         if (!fileIdsSlideshow) {
           let slideshowFile: SlideshowFile | null = null;
           try {
-            slideshowFile = await createSlideshowFile(mediaUrls);
+            slideshowFile = await createSlideshowFile(mediaUrls, preparedMedia?.localFilesByIndex);
             const fileId = await uploadFileToPostMyPost(slideshowFile.filePath, token, projectId, slideshowFile.fileName);
             fileIdsSlideshow = [fileId];
           } catch (slideErr: unknown) {
@@ -433,7 +454,7 @@ export async function POST(req: Request) {
         currentFileIds = fileIdsSlideshow;
       } else {
         if (!fileIdsOriginal) {
-          fileIdsOriginal = await uploadMediaUrlsToPostMyPost(mediaUrls, token, projectId);
+          fileIdsOriginal = await uploadMediaUrlsToPostMyPost(mediaUrls, token, projectId, preparedMedia?.localFilesByIndex);
         }
         currentFileIds = fileIdsOriginal;
       }
@@ -534,5 +555,7 @@ export async function POST(req: Request) {
       );
     }
     return new NextResponse("Internal Server Error", { status: 500 });
+  } finally {
+    await preparedMedia?.cleanup();
   }
 }

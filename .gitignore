@@ -45,3 +45,12 @@ env_vars.yaml
 service.yaml
 new_service.yaml
 *.yaml
+service-account*.json
+*credentials*
+
+# logs and local dumps
+*.log
+*-logs.json
+logs-*.json
+api-logs.txt
+build-log.txt

@@ -1,6 +1,6 @@
+import { resolveOpenAiModel } from '@/lib/openaiModels';
+
 const API_URL = 'https://api.openai.com/v1/chat/completions';
-const DEFAULT_MODEL = 'gpt-5.4';
-const THINKING_REASONING_EFFORT = 'medium';
 const TITLE_MAX_LENGTH = 100;
 
 type ChatMessage = {
@@ -11,18 +11,10 @@ type ChatMessage = {
 type OpenAiPayload = {
   model: string;
   messages: ChatMessage[];
-  temperature: number;
+  temperature?: number;
   response_format: { type: 'json_object' };
   reasoning_effort?: string;
 };
-
-function resolveModelVariant(model?: string) {
-  const isThinking = (model || '').includes('-thinking');
-  return {
-    isThinking,
-    actualModel: isThinking ? (model || '').replace('-thinking', '') : model,
-  };
-}
 
 export interface AdaptedContent {
   title: string;
@@ -37,6 +29,7 @@ export interface ShortenContentRequest {
   titleLimit?: string;
   model: string;
   apiKey: string;
+  signal?: AbortSignal;
 }
 
 function sanitizeOpenAiError(text: string) {
@@ -44,24 +37,27 @@ function sanitizeOpenAiError(text: string) {
 }
 
 function buildOpenAiPayload(model: string | undefined, messages: ChatMessage[]) {
-  const { isThinking, actualModel } = resolveModelVariant(model);
+  const resolved = resolveOpenAiModel(model);
   const payload: OpenAiPayload = {
-    model: actualModel || DEFAULT_MODEL,
+    model: resolved.model,
     messages,
-    temperature: 1,
     response_format: { type: 'json_object' },
   };
 
-  if (isThinking) {
-    payload.reasoning_effort = THINKING_REASONING_EFFORT;
+  if (resolved.reasoningEffort) {
+    payload.reasoning_effort = resolved.reasoningEffort;
   }
+  // Sampling controls are supported here only with explicit non-reasoning.
+  // Unknown/legacy models retain API defaults rather than guessed parameters.
+  if (resolved.reasoningEffort === 'none') payload.temperature = 1;
 
-  return { payload, isThinking };
+  return payload;
 }
 
-async function requestOpenAiContent(apiKey: string, payload: OpenAiPayload): Promise<string> {
+async function requestOpenAiContent(apiKey: string, payload: OpenAiPayload, signal?: AbortSignal): Promise<string> {
   const res = await fetch(API_URL, {
     method: 'POST',
+    ...(signal ? { signal } : {}),
     headers: {
       'content-type': 'application/json',
       Authorization: `Bearer ${apiKey}`,
@@ -171,7 +167,8 @@ async function generateTitle(
   combinedPrompt: string,
   draftTitle: string,
   model: string,
-  apiKey: string
+  apiKey: string,
+  signal?: AbortSignal
 ) {
   const systemPrompt = [
     'Always return exactly one JSON object shaped as {"title":"..."}. No markdown, comments, prefixes, suffixes, or formatting outside JSON.',
@@ -195,19 +192,19 @@ async function generateTitle(
     'Draft title from the adaptation step:',
     draftTitle || '(empty)',
   ].join('\n');
-  const { payload, isThinking } = buildOpenAiPayload(model, [
+  const payload = buildOpenAiPayload(model, [
     { role: 'system', content: systemPrompt },
     { role: 'user', content: userContent },
   ]);
 
-  console.log(`[OpenAI Request] Generate Title using model: ${payload.model}`, isThinking ? `(with reasoning_effort: ${THINKING_REASONING_EFFORT})` : '');
+  console.log(`[OpenAI Request] Generate Title using model: ${payload.model}, reasoning: ${payload.reasoning_effort || 'default'}`);
 
-  const raw = await requestOpenAiContent(apiKey, payload);
+  const raw = await requestOpenAiContent(apiKey, payload, signal);
   const title = parseTitleOnly(raw);
   return pickUsableTitle([title, draftTitle], adaptedText || baseText);
 }
 
-export async function adaptText(baseText: string, prompt: string, mainPrompt: string, model: string, apiKey: string): Promise<AdaptedContent> {
+export async function adaptText(baseText: string, prompt: string, mainPrompt: string, model: string, apiKey: string, signal?: AbortSignal): Promise<AdaptedContent> {
   const systemPrompt = [
     'Always return exactly one JSON object shaped as {"title":"...","text":"..."}. No markdown, comments, prefixes, suffixes, or formatting outside JSON.',
     'Adapt the post text according to the user instructions.',
@@ -226,18 +223,19 @@ export async function adaptText(baseText: string, prompt: string, mainPrompt: st
     { role: 'system', content: systemPrompt },
     { role: 'user', content: userContent },
   ];
-  const { payload, isThinking } = buildOpenAiPayload(model, messages);
+  const payload = buildOpenAiPayload(model, messages);
 
-  console.log(`[OpenAI Request] Adapt Text using model: ${payload.model}`, isThinking ? `(with reasoning_effort: ${THINKING_REASONING_EFFORT})` : '');
+  console.log(`[OpenAI Request] Adapt Text using model: ${payload.model}, reasoning: ${payload.reasoning_effort || 'default'}`);
 
-  const raw = await requestOpenAiContent(apiKey, payload);
+  const raw = await requestOpenAiContent(apiKey, payload, signal);
   const adapted = parseTitleAndText(raw);
   const text = adapted.text || baseText;
   let title = pickUsableTitle([adapted.title], text);
 
   try {
-    title = await generateTitle(baseText, text, combinedPrompt, adapted.title, model, apiKey);
+    title = await generateTitle(baseText, text, combinedPrompt, adapted.title, model, apiKey, signal);
   } catch (err: unknown) {
+    signal?.throwIfAborted();
     const message = err instanceof Error ? err.message : String(err);
     console.error('Failed to generate separate title:', sanitizeOpenAiError(message));
   }
@@ -265,14 +263,14 @@ export async function shortenContentToLimits(request: ShortenContentRequest): Pr
     '',
     `Current text:\n${request.text || ''}`,
   ].join('\n');
-  const { payload, isThinking } = buildOpenAiPayload(request.model, [
+  const payload = buildOpenAiPayload(request.model, [
     { role: 'system', content: systemPrompt },
     { role: 'user', content: userContent },
   ]);
 
-  console.log(`[OpenAI Request] Shorten Text for ${request.platformLabel} using model: ${payload.model}`, isThinking ? `(with reasoning_effort: ${THINKING_REASONING_EFFORT})` : '');
+  console.log(`[OpenAI Request] Shorten Text for ${request.platformLabel} using model: ${payload.model}, reasoning: ${payload.reasoning_effort || 'default'}`);
 
-  const raw = await requestOpenAiContent(request.apiKey, payload);
+  const raw = await requestOpenAiContent(request.apiKey, payload, request.signal);
   return parseTitleAndText(raw);
 }
 

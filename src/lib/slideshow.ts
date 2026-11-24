@@ -219,14 +219,24 @@ async function concatenateSegments(segmentPaths: string[], dir: string): Promise
   return outputPath;
 }
 
-export async function createSlideshowFile(urls: string[]): Promise<SlideshowFile> {
+export async function createSlideshowFile(
+  urls: string[],
+  localFilesByIndex?: Map<number, string>
+): Promise<SlideshowFile> {
   if (!urls || !urls.length) throw new Error('No URLs for slideshow');
 
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'crosspost-slideshow-'));
 
   try {
     const downloaded = (await Promise.all(
-      urls.map((url, index) => url ? downloadMediaToTemp(url, tmpDir, index) : null)
+      urls.map(async (url, index): Promise<DownloadedMedia | null> => {
+        if (!url) return null;
+        const localFile = localFilesByIndex?.get(index);
+        if (localFile) {
+          return { filePath: localFile, type: 'video', index };
+        }
+        return downloadMediaToTemp(url, tmpDir, index);
+      })
     )).filter((media): media is DownloadedMedia => Boolean(media));
 
     if (!downloaded.length) throw new Error('No media downloaded');

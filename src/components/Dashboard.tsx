@@ -1,9 +1,11 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { Instagram, Wand2, Send, RefreshCw, Settings, Search, Key, Save, LogOut, Plus, X, Trash2, Zap, ImageOff } from "lucide-react";
 import { saveSocialNetwork, saveUserSetting, setAutoPostEnabledSetting, getUserSettings, getQuotas } from "@/app/actions";
 import { translations } from "@/i18n/translations";
+import { DEFAULT_OPENAI_MODEL } from "@/lib/openaiModels";
+import OpenAiModelSelect from "@/components/OpenAiModelSelect";
 import { defaultPrompts, PLATFORM_KEYS, type PlatformKey, detectPlatform } from "@/lib/prompts";
 import { type SocialNetwork, type PublishingSettings } from "@/lib/types";
 import { type InstagramPost } from "@/lib/instagram";
@@ -122,9 +124,9 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
   const [settingsTab, setSettingsTab] = useState<'general' | 'prompts'>('general');
 
   const [networks, setNetworks] = useState<SocialNetwork[]>(initialNetworks.length ? initialNetworks : [
-    { name: 'Telegram', enabled: true, model: 'gpt-5.4', prompt: 'Перепиши текст для Telegram канала...' },
-    { name: 'VK', enabled: true, model: 'gpt-5.4', prompt: 'Адаптируй для ВКонтакте...' },
-    { name: 'Instagram', enabled: false, model: 'gpt-5.4', prompt: '...' }, // Usually disable adapt for source
+    { name: 'Telegram', enabled: true, model: DEFAULT_OPENAI_MODEL, prompt: 'Перепиши текст для Telegram канала...' },
+    { name: 'VK', enabled: true, model: DEFAULT_OPENAI_MODEL, prompt: 'Адаптируй для ВКонтакте...' },
+    { name: 'Instagram', enabled: false, model: DEFAULT_OPENAI_MODEL, prompt: '...' }, // Usually disable adapt for source
   ]);
   
   const [post, setPost] = useState<InstagramPost | null>(initialPost || null);
@@ -144,6 +146,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
 
   const [apiKeys, setApiKeys] = useState({
     OPENAI_API_KEY: '',
+    APIFY_TOKEN: '',
     RAPIDAPI_KEY: '',
     POSTMYPOST_TOKEN: '',
     POSTMYPOST_PROJECT_ID: '',
@@ -152,12 +155,17 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
     CLOUDINARY_API_KEY: '',
     CLOUDINARY_API_SECRET: '',
     CLOUDINARY_REG_DATE: '',
-    OPENAI_MODEL: 'gpt-5.4',
+    OPENAI_MODEL: '',
     MAIN_PROMPT: 'Ты маркетолог, который адаптирует тексты постов под разные соцсети. Если в посте есть ссылка на сайт курса то вставляй всегда эту...',
     CUSTOM_PROMPTS: '{}'
   });
   const [customPrompts, setCustomPrompts] = useState<Record<string, string>>({});
-  const [keysLoading, setKeysLoading] = useState(false);
+  const [settingsStatus, setSettingsStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const settingsReady = settingsStatus === 'ready';
+  const settingsRequestInFlight = useRef(false);
+  const [modelSaveStatus, setModelSaveStatus] = useState<'idle' | 'saving' | 'error'>('idle');
+  const modelEdit = useRef<{ value: string; status: 'saving' | 'saved' | 'error' } | null>(null);
+  const modelSaveQueue = useRef<Promise<void> | null>(null);
 
   // Modal specific state
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -169,14 +177,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
   const duplicateConfirmResolver = useRef<((confirmed: boolean) => void) | null>(null);
 
   useEffect(() => {
-    // Always load settings on mount to restore auto-post toggle state
-    loadSettings();
-  }, []);
-
-  useEffect(() => {
-    if (activeTab === 'settings') {
-      loadSettings();
-    } else if (activeTab === 'dashboard') {
+    if (activeTab === 'dashboard') {
       loadQuotas();
     }
   }, [activeTab]);
@@ -196,12 +197,25 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
     setQuotaLoading(false);
   };
 
-  const loadSettings = async () => {
-    setKeysLoading(true);
-    const settings = await getUserSettings();
-    if (settings) {
+  const loadSettings = useCallback(async () => {
+    if (settingsRequestInFlight.current) return;
+    settingsRequestInFlight.current = true;
+    const editAtReadStart = modelEdit.current;
+    const readWhileUnsaved = editAtReadStart !== null && editAtReadStart.status !== 'saved';
+    setSettingsStatus('loading');
+    try {
+      const settings = await getUserSettings();
+      if (!settings) {
+        setSettingsStatus('error');
+        return;
+      }
+      // A read that overlaps a write may return its old snapshot even after the write succeeds.
+      const latestEdit = modelEdit.current;
+      const model = latestEdit && (readWhileUnsaved || latestEdit !== editAtReadStart)
+        ? latestEdit.value : settings.OPENAI_MODEL || DEFAULT_OPENAI_MODEL;
       setApiKeys({
         OPENAI_API_KEY: settings.OPENAI_API_KEY || '',
+        APIFY_TOKEN: settings.APIFY_TOKEN || '',
         RAPIDAPI_KEY: settings.RAPIDAPI_KEY || '',
         POSTMYPOST_TOKEN: settings.POSTMYPOST_TOKEN || '',
         POSTMYPOST_PROJECT_ID: settings.POSTMYPOST_PROJECT_ID || '',
@@ -210,13 +224,13 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
         CLOUDINARY_API_KEY: settings.CLOUDINARY_API_KEY || '',
         CLOUDINARY_API_SECRET: settings.CLOUDINARY_API_SECRET || '',
         CLOUDINARY_REG_DATE: settings.CLOUDINARY_REG_DATE || '',
-        OPENAI_MODEL: settings.OPENAI_MODEL || 'gpt-5.4',
+        OPENAI_MODEL: model,
         MAIN_PROMPT: settings.MAIN_PROMPT || 'Ты маркетолог, который адаптирует тексты постов под разные соцсети. Если в посте есть ссылка на сайт курса то вставляй всегда эту...',
         CUSTOM_PROMPTS: settings.CUSTOM_PROMPTS || '{}'
       });
       try {
         setCustomPrompts(JSON.parse(settings.CUSTOM_PROMPTS || '{}'));
-      } catch (e) {
+      } catch {
         setCustomPrompts({});
       }
       const autoEnabled = settings.AUTO_POST_ENABLED !== undefined && settings.AUTO_POST_ENABLED !== ''
@@ -225,11 +239,48 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
       setAutoPostEnabled(autoEnabled);
       setAutoPostEnabledSince(settings.AUTO_POST_ENABLED_SINCE || settings.AUTO_POST_ENABLED_AT || settings.AUTO_POST_WATERMARK_AT || '');
       setPinterestLink(settings.PINTEREST_LINK || '');
+      setSettingsStatus('ready');
+    } catch {
+      setSettingsStatus('error');
+    } finally {
+      settingsRequestInFlight.current = false;
     }
-    setKeysLoading(false);
+  }, []);
+
+  useEffect(() => {
+    void loadSettings();
+  }, [loadSettings]);
+
+  const saveModel = (value: string) => {
+    const edit: NonNullable<typeof modelEdit.current> = { value, status: 'saving' };
+    modelEdit.current = edit;
+    setApiKeys(previous => ({ ...previous, OPENAI_MODEL: value }));
+    setModelSaveStatus('saving');
+
+    const persist = async () => {
+      if (modelEdit.current !== edit) return;
+      try {
+        await saveUserSetting('OPENAI_MODEL', value);
+        if (modelEdit.current === edit) {
+          edit.status = 'saved';
+          setModelSaveStatus('idle');
+        }
+      } catch {
+        if (modelEdit.current === edit) {
+          edit.status = 'error';
+          setModelSaveStatus('error');
+        }
+      }
+    };
+    // Let a write finish before sending the next one; skip choices superseded while waiting.
+    const previousWrite = modelSaveQueue.current;
+    const write = previousWrite ? previousWrite.then(persist) : persist();
+    modelSaveQueue.current = write;
+    return write;
   };
 
   const handleSaveKey = async (key: string, value: string) => {
+    if (key === 'OPENAI_MODEL') return saveModel(value);
     await saveUserSetting(key, value);
   };
 
@@ -338,6 +389,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
   };
   
   const handleAdaptAll = async () => {
+    if (!settingsReady) return;
     if (!post?.caption) {
       alert("Нет исходного текста поста для переписывания.");
       return;
@@ -362,7 +414,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
     const promises = newNetworks.map(async (net, i) => {
       if (net.enabled && net.prompt) {
         try {
-          const adapted = await adaptPostText(post.caption, net.prompt, apiKeys.MAIN_PROMPT, apiKeys.OPENAI_MODEL || 'gpt-5.4', {
+          const adapted = await adaptPostText(post.caption, net.prompt, apiKeys.MAIN_PROMPT, apiKeys.OPENAI_MODEL, {
             name: net.name,
             platform: net.platform,
             pmpChannelId: net.pmpChannelId,
@@ -583,10 +635,10 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
         : 'Could not recognize the Instagram link. Paste a link to a post, reel, or tv item.';
     }
 
-    if (error.code === 'RAPIDAPI_NOT_CONFIGURED') {
+    if (error.code === 'RAPIDAPI_NOT_CONFIGURED' || error.code === 'INSTAGRAM_KEY_NOT_CONFIGURED') {
       return language === 'ru'
-        ? 'RapidAPI ключ не настроен. Проверьте настройки интеграций.'
-        : 'RapidAPI key is not configured. Check the integration settings.';
+        ? 'Токен Apify (или резервный ключ RapidAPI) не настроен. Проверьте «Настройки → Основные».'
+        : 'Apify token (or fallback RapidAPI key) is not configured. Check Settings → General.';
     }
 
     return language === 'ru'
@@ -634,6 +686,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
           body: JSON.stringify({
             networks: networksWithPinLink,
             mediaUrls: post.mediaUrls,
+            mediaAudioUrls: post.mediaAudioUrls,
             originalCaption: post.caption,
             postKey: post.postKey,
             postUrl: post.postUrl,
@@ -747,7 +800,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
     const newNetwork: SocialNetwork = {
       name: account.name || account.platform,
       enabled: true,
-      model: apiKeys.OPENAI_MODEL || 'gpt-5.4',
+      model: apiKeys.OPENAI_MODEL || DEFAULT_OPENAI_MODEL,
       prompt: `Адаптируй этот пост для публикации в ${account.platform}...`,
       accountId: account.id,
       platform: account.platform,
@@ -777,6 +830,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
   };
 
   const handleRewriteSingle = async (index: number) => {
+    if (!settingsReady) return;
     if (!post?.caption) {
       alert("Нет исходного текста поста для переписывания. Сначала загрузите пост.");
       return;
@@ -794,7 +848,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
 
     try {
       const { adaptPostText } = await import("@/app/actions");
-      const adapted = await adaptPostText(post.caption, net.prompt, apiKeys.MAIN_PROMPT, apiKeys.OPENAI_MODEL || 'gpt-5.4', {
+      const adapted = await adaptPostText(post.caption, net.prompt, apiKeys.MAIN_PROMPT, apiKeys.OPENAI_MODEL, {
         name: net.name,
         platform: net.platform,
         pmpChannelId: net.pmpChannelId,
@@ -841,6 +895,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
           body: JSON.stringify({
             networks: [netToPublish],
             mediaUrls: post.mediaUrls,
+            mediaAudioUrls: post.mediaAudioUrls,
             originalCaption: post.caption,
             postKey: post.postKey,
             postUrl: post.postUrl,
@@ -964,7 +1019,11 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
             {t('dashboard', 'tabs.dashboard')}
           </button>
           <button
-            onClick={() => setActiveTab('settings')}
+            onClick={() => {
+              if (activeTab === 'settings') return;
+              setActiveTab('settings');
+              void loadSettings();
+            }}
             className={`font-semibold flex items-center gap-2 ${activeTab === 'settings' ? 'text-black dark:text-white border-b-2 border-black dark:border-white pb-4 -mb-4' : 'text-gray-500 dark:text-gray-400'}`}
           >
             <Key className="w-4 h-4" /> {t('dashboard', 'tabs.settings')}
@@ -977,6 +1036,31 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
           <LogOut className="w-4 h-4" /> {t('dashboard', 'logout')}
         </button>
       </div>
+
+      {settingsStatus === 'loading' && (
+        <p role="status" className="text-sm text-gray-600 dark:text-gray-400">
+          {t('dashboard', 'settingsLoad.loading')}
+        </p>
+      )}
+      {settingsStatus === 'error' && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200">
+          <p role="alert">{t('dashboard', 'settingsLoad.error')}</p>
+          <button type="button" onClick={loadSettings} className="inline-flex items-center gap-1.5 rounded-md border border-current px-2.5 py-1 font-medium">
+            <RefreshCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> {t('dashboard', 'settingsLoad.retry')}
+          </button>
+        </div>
+      )}
+      {modelSaveStatus === 'error' && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200">
+          <p role="alert">{t('dashboard', 'settingsLoad.modelSaveError')}</p>
+          <button type="button" onClick={() => {
+            const edit = modelEdit.current;
+            if (edit?.status === 'error') return saveModel(edit.value);
+          }} className="inline-flex items-center gap-1.5 rounded-md border border-current px-2.5 py-1 font-medium">
+            <RefreshCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" /> {t('dashboard', 'settingsLoad.retryModelSave')}
+          </button>
+        </div>
+      )}
 
       {activeTab === 'settings' ? (
         <div className="max-w-2xl bg-white dark:bg-zinc-900 p-6 rounded-xl shadow-sm space-y-6">
@@ -1000,13 +1084,12 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
             </button>
           </div>
 
-          {keysLoading ? (
-            <p className="text-gray-500 dark:text-gray-400">Loading settings...</p>
-          ) : settingsTab === 'general' ? (
+          {settingsReady && (settingsTab === 'general' ? (
             <div className="space-y-4">
               {[
                 { id: 'OPENAI_MODEL', label: 'OpenAI Model', type: 'select' },
                 { id: 'OPENAI_API_KEY', label: 'OpenAI API Key', placeholder: 'sk-proj-...' },
+                { id: 'APIFY_TOKEN', label: 'Apify Token (Instagram)', placeholder: 'apify_api_...' },
                   { id: 'RAPIDAPI_KEY', label: 'RapidAPI Key (Instagram Data)', placeholder: '...' },
                 { id: 'POSTMYPOST_TOKEN', label: 'PostMyPost Token (Bearer Auth)', placeholder: '...' },
                 { id: 'POSTMYPOST_PROJECT_ID', label: 'PostMyPost Project ID', placeholder: '331831' },
@@ -1020,18 +1103,12 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
                   <label className="text-sm font-medium">{t('dashboard', `settingsText.fields.${field.id}.label`)}</label>
                   <div className="flex gap-2">
                     {field.type === 'select' ? (
-                      <select
+                      <OpenAiModelSelect
                         value={apiKeys[field.id as keyof typeof apiKeys]}
-                        onChange={(e) => {
-                          setApiKeys({ ...apiKeys, [field.id]: e.target.value });
-                          handleSaveKey(field.id, e.target.value);
-                        }}
+                        labels={translations[language].dashboard.settingsText.models}
+                        onChange={saveModel}
                         className="flex-1 border p-2 rounded-md bg-white dark:bg-zinc-900"
-                      >
-                        {Object.entries(translations[language].dashboard.settingsText.models).map(([key, label]) => (
-                          <option key={key} value={key}>{label}</option>
-                        ))}
-                      </select>
+                      />
                     ) : (
                       <input
                         type={field.id.includes('KEY') || field.id.includes('TOKEN') ? 'password' : 'text'}
@@ -1043,7 +1120,8 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
                     )}
                     <button
                       onClick={() => handleSaveKey(field.id, apiKeys[field.id as keyof typeof apiKeys])}
-                      className="bg-black text-white px-4 py-2 rounded-md hover:bg-gray-800 flex items-center gap-2"
+                      disabled={field.id === 'OPENAI_MODEL' && modelSaveStatus === 'saving'}
+                      className="bg-black text-white px-4 py-2 rounded-md hover:bg-gray-800 flex items-center gap-2 disabled:opacity-50"
                     >
                       <Save className="w-4 h-4" /> {t('dashboard', 'settingsText.save')}
                     </button>
@@ -1131,7 +1209,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
                 </div>
               </div>
             </div>
-          )}
+          ))}
         </div>
       ) : (
         <div className="space-y-6">
@@ -1253,7 +1331,8 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
 
                         <button
                           onClick={handleAdaptAll}
-                          className="w-full rounded-lg bg-purple-600 px-4 py-2 text-white hover:bg-purple-700 flex items-center justify-center gap-2"
+                          disabled={!settingsReady}
+                          className="w-full rounded-lg bg-purple-600 px-4 py-2 text-white hover:bg-purple-700 flex items-center justify-center gap-2 disabled:opacity-50"
                         >
                           <Wand2 className="h-4 w-4" />
                           {t('dashboard', 'adaptBtn')}
@@ -1424,7 +1503,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
                             <div className="grid gap-3 sm:grid-cols-2">
                               <button
                                 onClick={() => handleRewriteSingle(idx)}
-                                disabled={net.status === 'rewriting' || net.status === 'publishing' || (!post && !net.adaptedText)}
+                                disabled={!settingsReady || net.status === 'rewriting' || net.status === 'publishing' || (!post && !net.adaptedText)}
                                 className="flex items-center justify-center gap-2 bg-blue-100 text-blue-700 hover:bg-blue-200 py-2 rounded-lg font-medium text-sm transition-colors disabled:opacity-50 dark:bg-blue-950/50 dark:text-blue-200 dark:hover:bg-blue-900/60"
                               >
                                 {net.status === 'rewriting' ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Wand2 className="h-4 w-4" />}

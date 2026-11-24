@@ -31,14 +31,17 @@ function toFetchPostError(error: unknown): FetchPostFailure {
   if (lower.includes("empty response") || lower.includes("empty array response")) {
     return { ok: false, code: "INSTAGRAM_EMPTY_RESPONSE", message };
   }
-  if (lower.includes("rapidapi error")) {
+  if (lower.includes("rapidapi error") || lower.includes("apify api error") || lower.includes("apify actor run")) {
     return { ok: false, code: "INSTAGRAM_API_ERROR", message };
   }
-  if (lower.includes("invalid instagram link")) {
+  if (lower.includes("apify authentication error") || lower.includes("apify quota")) {
+    return { ok: false, code: "INSTAGRAM_API_ERROR", message };
+  }
+  if (lower.includes("invalid instagram link") || lower.includes("invalid instagram profile")) {
     return { ok: false, code: "INVALID_INSTAGRAM_LINK", message };
   }
-  if (lower.includes("rapidapi_key not configured")) {
-    return { ok: false, code: "RAPIDAPI_NOT_CONFIGURED", message };
+  if (lower.includes("apify_token not configured") || lower.includes("rapidapi_key not configured")) {
+    return { ok: false, code: "INSTAGRAM_KEY_NOT_CONFIGURED", message };
   }
   if (lower.includes("unauthorized")) {
     return { ok: false, code: "UNAUTHORIZED", message };
@@ -269,6 +272,9 @@ export async function saveUserSetting(key: string, value: string) {
     revalidatePath("/");
   } catch (e) {
     console.error("Firestore Error (saveUserSetting):", e);
+    if (key === "OPENAI_MODEL" || key === "APIFY_TOKEN") {
+      throw new Error(`${key}_SAVE_FAILED`);
+    }
   }
 }
 
@@ -448,21 +454,34 @@ export async function fetchLatestPost(link?: string): Promise<FetchPostResult> {
     if (!userDataKey) throw new Error("Unauthorized");
 
     const settings = await getUserSettings();
-    const rapidApiKey = settings?.RAPIDAPI_KEY;
-    if (!rapidApiKey) throw new Error("RAPIDAPI_KEY not configured in settings");
+    const apifyToken = settings?.APIFY_TOKEN?.trim() || "";
+    const rapidApiKey = settings?.RAPIDAPI_KEY?.trim() || "";
+    if (!apifyToken && !rapidApiKey) {
+      throw new Error("APIFY_TOKEN not configured in settings");
+    }
 
     let postResult: InstagramPost | null = null;
     let quota;
-    if (link) {
+    if (apifyToken) {
+      const { getInstagramPostByLinkViaApify, getLatestInstagramPostViaApify } = await import("@/lib/apify");
+      if (link) {
+        const fetchRes = await getInstagramPostByLinkViaApify(link, apifyToken);
+        postResult = fetchRes.post;
+      } else {
+        const usernameUrl = settings?.INSTAGRAM_URL || "";
+        const fetchRes = await getLatestInstagramPostViaApify(usernameUrl, apifyToken);
+        postResult = fetchRes.post;
+      }
+    } else if (link) {
       const { getInstagramPostByShortcode } = await import("@/lib/instagram");
-       const match = link.match(/instagram\.com\/(?:reel|p|tv)\/([A-Za-z0-9_\-]+)/i);
-       const shortcode = match?.[1];
+      const match = link.match(/instagram\.com\/(?:[A-Za-z0-9._]+\/)?(?:reel|reels|p|tv)\/([A-Za-z0-9_\-]+)/i);
+      const shortcode = match?.[1];
       if (!shortcode) throw new Error(`Invalid Instagram link: Could not find shortcode in ${link}`);
       const fetchRes = await getInstagramPostByShortcode(shortcode, rapidApiKey);
       postResult = fetchRes.post;
       quota = fetchRes.quota;
     } else {
-       const { getLatestInstagramPost } = await import("@/lib/instagram");
+      const { getLatestInstagramPost } = await import("@/lib/instagram");
       const usernameUrl = settings?.INSTAGRAM_URL || "https://instagram.com/username";
       const fetchRes = await getLatestInstagramPost(usernameUrl, rapidApiKey);
       postResult = fetchRes.post;
@@ -696,7 +715,7 @@ export async function getQuotas() {
   };
 
   try {
-    if (settings?.RAPIDAPI_KEY) {
+    if (settings?.RAPIDAPI_KEY && !settings?.APIFY_TOKEN?.trim()) {
       const doc = await firestore
         .collection("users")
         .doc(userDataKey)

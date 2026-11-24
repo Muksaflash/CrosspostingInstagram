@@ -1,9 +1,11 @@
 import { NextResponse } from "next/server";
 import { firestore } from "@/lib/firebase-admin";
 import { safeCompare } from "@/lib/security";
-import { getRecentInstagramPosts, resolveInstagramAudioSafeMediaUrls, type InstagramPost } from "@/lib/instagram";
+import { getRecentInstagramPosts, prepareInstagramMediaForPublish, type InstagramPost, type PreparedInstagramMedia } from "@/lib/instagram";
+import { getRecentInstagramPostsViaApify } from "@/lib/apify";
 import { type SocialNetwork } from "@/lib/types";
 import { adaptText } from "@/lib/openai";
+import { DEFAULT_OPENAI_MODEL } from "@/lib/openaiModels";
 import { uploadMediaUrlsToPostMyPost, uploadFileToPostMyPost, createPublication, getPostMyPostAccounts, type PostMyPostFileId } from "@/lib/postmypost";
 import { createSlideshowFile, type SlideshowFile } from "@/lib/slideshow";
 import { ensurePublicationTextLimits } from "@/lib/publishingText";
@@ -21,6 +23,12 @@ type AutoPostBaseline = {
   created: boolean;
 };
 
+function getPostIdentityKeys(post: InstagramPost): string[] {
+  return [post.postKey, post.shortcode, post.instagramMediaId].filter(
+    (val): val is string => typeof val === "string" && val.length > 0
+  );
+}
+
 /**
  * Checks if a post is eligible for auto-posting.
  */
@@ -31,14 +39,15 @@ function isPostEligible(
   baselinePostKeys: Set<string>
 ): boolean {
   const postTimeMs = post.takenAt * 1000;
-  if (trackers.includes(post.postKey)) return false;
+  const identityKeys = getPostIdentityKeys(post);
+  if (identityKeys.some((key) => trackers.includes(key))) return false;
   if (postTimeMs >= enabledAtTime) return true;
 
   // Instagram Trial Reels can become visible on the public profile after their
   // original takenAt time. If they were not visible when auto-posting was
   // initialized, allow a small pre-enable window to catch that release.
   if (postTimeMs < enabledAtTime - TRIAL_RELEASE_LOOKBACK_MS) return false;
-  if (baselinePostKeys.has(post.postKey)) return false;
+  if (identityKeys.some((key) => baselinePostKeys.has(key))) return false;
 
   return true;
 }
@@ -196,14 +205,15 @@ export async function GET(req: Request) {
       }
 
       const instagramUrl = settings["INSTAGRAM_URL"];
-      const rapidApiKey = settings["RAPIDAPI_KEY"];
+      const apifyToken = settings["APIFY_TOKEN"]?.trim() || "";
+      const rapidApiKey = settings["RAPIDAPI_KEY"]?.trim() || "";
       const postMyPostToken = settings["POSTMYPOST_TOKEN"];
       const ppmProjectId = Number(settings["POSTMYPOST_PROJECT_ID"]);
       const openAiKey = settings["OPENAI_API_KEY"];
-      const openAiModel = settings["OPENAI_MODEL"] || "gpt-5.4";
+      const openAiModel = settings["OPENAI_MODEL"] || DEFAULT_OPENAI_MODEL;
       const mainPrompt = settings["MAIN_PROMPT"] || "";
 
-      if (!instagramUrl || !rapidApiKey || !postMyPostToken || !ppmProjectId || !openAiKey) {
+      if (!instagramUrl || (!apifyToken && !rapidApiKey) || !postMyPostToken || !ppmProjectId || !openAiKey) {
         console.warn(`User ${email} is missing required API keys for auto-posting.`);
         continue;
       }
@@ -211,9 +221,17 @@ export async function GET(req: Request) {
       totalProcessed++;
 
       // Fetch recent posts
-      let fetchedData;
+      let fetchedPosts: InstagramPost[] = [];
+      let fetchedQuota: { limit: number; remaining: number; resetSeconds: number } | null = null;
       try {
-        fetchedData = await getRecentInstagramPosts(instagramUrl, rapidApiKey);
+        if (apifyToken) {
+          const apifyRes = await getRecentInstagramPostsViaApify(instagramUrl, apifyToken);
+          fetchedPosts = apifyRes.posts;
+        } else {
+          const rapidRes = await getRecentInstagramPosts(instagramUrl, rapidApiKey);
+          fetchedPosts = rapidRes.posts;
+          fetchedQuota = rapidRes.quota;
+        }
       } catch (err: any) {
         const message = err instanceof Error ? err.message : String(err);
         if (isExpectedInstagramFetchMiss(err)) {
@@ -224,44 +242,47 @@ export async function GET(req: Request) {
         continue;
       }
 
-      // Save RapidAPI quota
-      try {
-        const lastUpdated = Date.now();
-        const resetEpochMs = fetchedData.quota.resetSeconds > 0 ? (lastUpdated + fetchedData.quota.resetSeconds * 1000) : 0;
-        await firestore
-          .collection("users")
-          .doc(email)
-          .collection("cache")
-          .doc("instagramQuota")
-          .set({
-            limit: fetchedData.quota.limit,
-            remaining: fetchedData.quota.remaining,
-            resetEpochMs,
-            lastUpdated,
-            resetSeconds: fetchedData.quota.resetSeconds
-          });
-      } catch (e) {
-        console.error(`Failed to cache quota for ${email}:`, e);
+      // Save RapidAPI quota when using RapidAPI
+      if (fetchedQuota) {
+        try {
+          const lastUpdated = Date.now();
+          const resetEpochMs = fetchedQuota.resetSeconds > 0 ? (lastUpdated + fetchedQuota.resetSeconds * 1000) : 0;
+          await firestore
+            .collection("users")
+            .doc(email)
+            .collection("cache")
+            .doc("instagramQuota")
+            .set({
+              limit: fetchedQuota.limit,
+              remaining: fetchedQuota.remaining,
+              resetEpochMs,
+              lastUpdated,
+              resetSeconds: fetchedQuota.resetSeconds
+            });
+        } catch (e) {
+          console.error(`Failed to cache quota for ${email}:`, e);
+        }
       }
 
       // Filter eligible posts
       const trackers = await getAutoPostedTracker(email);
-      const baseline = await getOrCreateAutoPostBaseline(email, enabledAtTime, fetchedData.posts);
-      const eligiblePosts = fetchedData.posts.filter((post: InstagramPost) =>
+      const baseline = await getOrCreateAutoPostBaseline(email, enabledAtTime, fetchedPosts);
+      const eligiblePosts = fetchedPosts.filter((post: InstagramPost) =>
         isPostEligible(post, enabledAtTime, trackers, baseline.postKeys)
       );
 
       if (eligiblePosts.length === 0) {
-        const newest = fetchedData.posts[0];
+        const newest = fetchedPosts[0];
         if (newest) {
           const newestTimeMs = newest.takenAt * 1000;
-          const reason = trackers.includes(newest.postKey)
+          const newestKeys = getPostIdentityKeys(newest);
+          const reason = newestKeys.some((k) => trackers.includes(k))
             ? "newest_tracked"
             : newestTimeMs < enabledAtTime
-              ? (baseline.postKeys.has(newest.postKey) ? "newest_before_enable_baseline" : "newest_before_enable_outside_rules")
+              ? (newestKeys.some((k) => baseline.postKeys.has(k)) ? "newest_before_enable_baseline" : "newest_before_enable_outside_rules")
               : "no_untracked_posts";
           console.log(
-            `No eligible auto-posts for ${email}: fetched=${fetchedData.posts.length}, ` +
+            `No eligible auto-posts for ${email}: fetched=${fetchedPosts.length}, ` +
             `newest=${newest.postKey}/${new Date(newestTimeMs).toISOString()}, ` +
             `enabledAt=${new Date(enabledAtTime).toISOString()}, tracker=${trackers.length}, ` +
             `baseline=${baseline.postKeys.size}${baseline.created ? " created" : ""}, reason=${reason}`
@@ -318,20 +339,25 @@ export async function GET(req: Request) {
       for (const post of eligiblePosts) {
         console.log(`Auto-posting postKey ${post.postKey} for user ${email}`);
         let mediaUrls = post.mediaUrls;
+        let preparedMedia: PreparedInstagramMedia | null = null;
 
         try {
-          mediaUrls = await resolveInstagramAudioSafeMediaUrls({
-            mediaUrls,
-            rapidApiKey,
-            postKey: post.shortcode || post.postKey,
-            postUrl: post.postUrl,
-            retryShortcode: false,
-          });
-        } catch (mediaErr: unknown) {
-          const message = mediaErr instanceof Error ? mediaErr.message : String(mediaErr);
-          console.error(`Skipping auto-post ${post.postKey} for ${email}: ${message}`);
-          continue;
-        }
+          try {
+            preparedMedia = await prepareInstagramMediaForPublish({
+              mediaUrls,
+              mediaAudioUrls: post.mediaAudioUrls,
+              apifyToken: apifyToken || undefined,
+              rapidApiKey: apifyToken ? undefined : rapidApiKey,
+              postKey: post.shortcode || post.postKey,
+              postUrl: post.postUrl,
+              retryShortcode: false,
+            });
+            mediaUrls = preparedMedia.mediaUrls;
+          } catch (mediaErr: unknown) {
+            const message = mediaErr instanceof Error ? mediaErr.message : String(mediaErr);
+            console.error(`Skipping auto-post ${post.postKey} for ${email}: ${message}`);
+            continue;
+          }
         
         // --- 1. Adapt text for each active network --- //
         const adaptedNetworks = [];
@@ -428,7 +454,7 @@ export async function GET(req: Request) {
              if (!fileIdsSlideshow) {
                 let slideshowFile: SlideshowFile | null = null;
                try {
-                  slideshowFile = await createSlideshowFile(mediaUrls);
+                  slideshowFile = await createSlideshowFile(mediaUrls, preparedMedia?.localFilesByIndex);
                   const fileId = await uploadFileToPostMyPost(slideshowFile.filePath, postMyPostToken, ppmProjectId, slideshowFile.fileName);
                   fileIdsSlideshow = [fileId];
                 } catch (slideErr: unknown) {
@@ -446,7 +472,7 @@ export async function GET(req: Request) {
             }
           } else {
              if (!fileIdsOriginal) {
-                fileIdsOriginal = await uploadMediaUrlsToPostMyPost(mediaUrls, postMyPostToken, ppmProjectId);
+                fileIdsOriginal = await uploadMediaUrlsToPostMyPost(mediaUrls, postMyPostToken, ppmProjectId, preparedMedia?.localFilesByIndex);
              }
              currentFileIds = fileIdsOriginal;
           }
@@ -554,6 +580,9 @@ export async function GET(req: Request) {
         } catch (err: any) {
              const detailSummary = details.map((detail: any) => `${detail.account_id}:${detail.publication_type}`).join(",");
              console.error(`Failed to publish ${post.postKey} to PMP (details ${detailSummary}):`, err.message);
+        }
+        } finally {
+          await preparedMedia?.cleanup();
         }
       }
     }

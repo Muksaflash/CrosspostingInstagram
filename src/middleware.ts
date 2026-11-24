@@ -5,7 +5,11 @@ import { authConfig } from "./auth.config";
 const { auth } = NextAuth(authConfig);
 
 export default auth((req) => {
-  const isLoggedIn = !!req.auth
+  const user = req.auth?.user
+  const isLoggedIn = !!user && (
+    (typeof user.id === "string" && user.id.trim().length > 0) ||
+    (typeof user.email === "string" && user.email.trim().length > 0)
+  )
   const isOnDashboard = req.nextUrl.pathname.startsWith("/")
   const isOnLogin = req.nextUrl.pathname.startsWith("/login")
 
