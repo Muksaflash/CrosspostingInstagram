@@ -466,7 +466,6 @@ test('publicationType is hidden for Telegram, Pinterest, and TikTok and shown wi
     const vkOptions = findNodes(vkModal, node => node.type === 'option').map(textOf);
     assert.ok(vkOptions.includes(vkApp.words.modals.pubTypeVkWall));
     assert.ok(vkOptions.includes(vkApp.words.modals.pubTypeVkClips));
-    assert.ok(textOf(vkModal).includes(vkApp.words.networkCard.vkDestinationClips));
 
     const ytApp = harness(language, {
       initialNetworks: [{ name: 'Studio', platform: null, pmpChannelId: 16, enabled: true, prompt: 'p' }],
@@ -477,28 +476,6 @@ test('publicationType is hidden for Telegram, Pinterest, and TikTok and shown wi
     const ytOptions = findNodes(ytModal, node => node.type === 'option').map(textOf);
     assert.ok(ytOptions.includes(ytApp.words.modals.pubTypeYoutubeVideo));
     assert.ok(ytOptions.includes(ytApp.words.modals.pubTypeYoutubeShorts));
-  }
-});
-
-test('VK card shows video destination caption before sending for publicationType 1 and 4', () => {
-  for (const language of ['ru', 'en']) {
-    const app = harness(language, {
-      initialNetworks: [
-        { name: 'Wall Group', platform: null, pmpChannelId: 2, enabled: true, prompt: 'p', publishingSettings: { publicationType: 1 } },
-        { name: 'Clips Group', platform: null, pmpChannelId: 2, enabled: true, prompt: 'p', publishingSettings: { publicationType: 4 } },
-      ],
-    });
-    const tree = app.render();
-    const allText = textOf(tree);
-    assert.ok(allText.includes(app.words.networkCard.vkDestinationWall));
-    assert.ok(allText.includes(app.words.networkCard.vkDestinationClips));
-
-    const tgOnly = harness(language, {
-      initialNetworks: [{ name: 'TG Channel', platform: null, pmpChannelId: 6, enabled: true, prompt: 'p' }],
-    });
-    const tgText = textOf(tgOnly.render());
-    assert.ok(!tgText.includes(tgOnly.words.networkCard.vkDestinationWall));
-    assert.ok(!tgText.includes(tgOnly.words.networkCard.vkDestinationClips));
   }
 });
 

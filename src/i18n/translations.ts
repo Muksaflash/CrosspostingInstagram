@@ -118,9 +118,7 @@ export const translations = {
         suggestPrompt: "Suggest prompt",
         suggestPromptConfirm: "Are you sure you want to replace the current prompt for this network?",
         suggestPromptError: "Could not identify the social network by name. Please ensure the name is correct.",
-        deleteNetwork: "Delete network",
-        vkDestinationWall: "Video: regular VK wall post (video attached to the wall post).",
-        vkDestinationClips: "Video: VK Clips (whether a wall post also appears depends on VK/PostMyPost settings and is unknown to the app)."
+        deleteNetwork: "Delete network"
       },
       modals: {
         addNetworkTitle: "Connect Social Network",
@@ -285,9 +283,7 @@ export const translations = {
         suggestPrompt: "Предложить промпт",
         suggestPromptConfirm: "Вы уверены, что хотите заменить текущий промпт для этой соцсети?",
         suggestPromptError: "Не удалось определить соцсеть по названию. Убедитесь, что название корректно.",
-        deleteNetwork: "Удалить соцсеть",
-        vkDestinationWall: "Видео: обычная публикация на стену VK (видео во вложении к записи на стене).",
-        vkDestinationClips: "Видео: клипы VK (появится ли также запись на стене — зависит от настроек VK/PostMyPost, приложению это неизвестно)."
+        deleteNetwork: "Удалить соцсеть"
       },
       modals: {
         addNetworkTitle: "Подключить соцсеть",

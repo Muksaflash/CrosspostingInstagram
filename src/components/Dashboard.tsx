@@ -1483,14 +1483,6 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
                           </div>
                         </div>
 
-                        {resolveNetworkPlatform(net) === 'vk' && (
-                          <p className="-mt-1 mb-2 text-xs text-gray-500 dark:text-gray-400">
-                            {Number(net.publishingSettings?.publicationType || 1) === 4
-                              ? t('dashboard', 'networkCard.vkDestinationClips')
-                              : t('dashboard', 'networkCard.vkDestinationWall')}
-                          </p>
-                        )}
-
                         {net.enabled && (
                           <div className="space-y-4 pt-4 mt-2 border-t border-gray-100 dark:border-zinc-800">
                             <div className="grid gap-3 sm:grid-cols-2">
@@ -1814,13 +1806,6 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
                           : t('dashboard', 'modals.pubTypeShorts')}
                     </option>
                   </select>
-                  {advPlatform === 'vk' && (
-                    <p className="text-xs text-gray-500 dark:text-gray-400">
-                      {pubType === 4
-                        ? t('dashboard', 'networkCard.vkDestinationClips')
-                        : t('dashboard', 'networkCard.vkDestinationWall')}
-                    </p>
-                  )}
                 </div>
               )}
 
