@@ -643,12 +643,13 @@ export async function deleteSocialNetwork(docId: string) {
       .collection("users")
       .doc(userDataKey)
       .collection("socialNetworks")
-      .doc(docId)
+      .doc(String(docId))
       .delete();
 
     revalidatePath("/");
   } catch (e) {
     console.error("Firestore Error (deleteSocialNetwork):", e);
+    throw new Error("DELETE_NETWORK_FAILED");
   }
 }
 

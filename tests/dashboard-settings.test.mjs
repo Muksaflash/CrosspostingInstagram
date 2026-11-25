@@ -593,7 +593,7 @@ test('network card renders platform label above editable account name input', ()
   assert.ok(text.includes('YouTube'), 'Expected YouTube platform label on card');
   assert.ok(text.includes('Pinterest'), 'Expected Pinterest platform label on card');
 
-  const renameInputs = findNodes(tree, node => node.type === 'input' && node.props.title === 'Rename network');
+  const renameInputs = findNodes(tree, node => node.type === 'input' && node.props.title === app.words.networkCard.renameNetwork);
   assert.equal(renameInputs.length, 2);
   assert.equal(renameInputs[0].props.value, 'my_channel_name');
   assert.ok(String(renameInputs[0].props.className).includes('text-sm'));
@@ -666,4 +666,174 @@ test('QuotaWidget renders Apify collapsed badge and expanded details in RU and E
   const rapidCollapsed = renderQuotaWidget(rapidApp.render());
   assert.ok(textOf(rapidCollapsed).includes('Insta: 958 / 1000'));
   assert.ok(!textOf(rapidCollapsed).includes('Apify:'));
+});
+
+test('Add Network modal and Advanced Settings modal do not include backdrop-blur classes', async t => {
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(url, '/api/postmypost/accounts');
+    return { ok: true, json: async () => ({ data: [{ id: 'acc-1', name: 'Club Page', channel_id: 2 }] }) };
+  });
+
+  const app = harness('ru', {
+    initialNetworks: [{ name: 'My TikTok', platform: 'tiktok', pmpChannelId: 9, enabled: true, prompt: 'p' }],
+  });
+
+  const initialTree = app.render();
+  const [openAddBtn] = findNodes(initialTree, node => node.type === 'button' && textOf(node).includes(app.words.socialNetworks.addNetwork));
+  await openAddBtn.props.onClick();
+
+  const addModalTree = app.render();
+  const addModalBackdrops = findNodes(
+    addModalTree,
+    node => node.type === 'div' && String(node.props.className).includes('fixed inset-0')
+  );
+  assert.equal(addModalBackdrops.length, 1);
+  assert.ok(String(addModalBackdrops[0].props.className).includes('bg-black/50'));
+  assert.equal(
+    findNodes(addModalBackdrops[0], node => String(node.props.className).includes('backdrop-blur')).length,
+    0,
+    'Add Network modal must not use backdrop-blur'
+  );
+
+  const [closeAddBtn] = findNodes(addModalBackdrops[0], node => node.type === 'button' && !textOf(node));
+  closeAddBtn.props.onClick();
+
+  const advModalTree = openAdvancedSettings(app, 0);
+  const advModalBackdrops = findNodes(
+    advModalTree,
+    node => node.type === 'div' && String(node.props.className).includes('fixed inset-0')
+  );
+  assert.equal(advModalBackdrops.length, 1);
+  assert.ok(String(advModalBackdrops[0].props.className).includes('bg-black/50'));
+  assert.equal(
+    findNodes(advModalBackdrops[0], node => String(node.props.className).includes('backdrop-blur')).length,
+    0,
+    'Advanced Settings modal must not use backdrop-blur'
+  );
+});
+
+test('TikTok advanced settings render Russian labels in ru mode and English labels in en mode', () => {
+  const tikTokNetwork = {
+    name: 'My TikTok',
+    platform: 'tiktok',
+    pmpChannelId: 9,
+    enabled: true,
+    prompt: 'p',
+  };
+
+  const ruApp = harness('ru', { initialNetworks: [tikTokNetwork] });
+  const ruModal = openAdvancedSettings(ruApp, 0);
+  const ruText = textOf(ruModal);
+  assert.ok(ruText.includes('Приватность'));
+  assert.ok(ruText.includes('Разрешить комментарии'));
+  assert.ok(ruText.includes('Разрешить дуэт'));
+  assert.ok(ruText.includes('Разрешить сшивание (Stitch)'));
+
+  const ruSelectOptions = findNodes(ruModal, node => node.type === 'option');
+  const ruPrivacyOptions = ruSelectOptions.filter(opt => ['1', '2', '3'].includes(String(opt.props.value)));
+  assert.deepEqual(
+    ruPrivacyOptions.map(opt => [opt.props.value, textOf(opt)]),
+    [
+      ['1', ruApp.words.modals.tiktokPrivacyPublic],
+      ['2', ruApp.words.modals.tiktokPrivacyFriends],
+      ['3', ruApp.words.modals.tiktokPrivacyPrivate],
+    ]
+  );
+
+  for (const rawEnglish of [
+    'Privacy Status',
+    'Allow Comment',
+    'Allow Duet',
+    'Allow Stitch',
+    'Allow comments',
+    'Allow duet',
+    'Allow stitch',
+    'Public',
+    'Friends',
+    'Private',
+  ]) {
+    assert.ok(!ruText.includes(rawEnglish), `Unexpected raw English string "${rawEnglish}" in ru mode`);
+  }
+
+  const enApp = harness('en', { initialNetworks: [tikTokNetwork] });
+  const enModal = openAdvancedSettings(enApp, 0);
+  const enText = textOf(enModal);
+  assert.ok(enText.includes('Privacy Status'));
+  assert.ok(enText.includes('Allow comments'));
+  assert.ok(enText.includes('Allow duet'));
+  assert.ok(enText.includes('Allow stitch'));
+
+  const enPrivacyOptions = findNodes(enModal, node => node.type === 'option')
+    .filter(opt => ['1', '2', '3'].includes(String(opt.props.value)));
+  assert.deepEqual(
+    enPrivacyOptions.map(opt => [opt.props.value, textOf(opt)]),
+    [
+      ['1', 'Public'],
+      ['2', 'Friends'],
+      ['3', 'Private'],
+    ]
+  );
+
+  for (const russianString of ['Приватность', 'Разрешить комментарии', 'Разрешить дуэт', 'Разрешить сшивание (Stitch)']) {
+    assert.ok(!enText.includes(russianString), `Unexpected Russian string "${russianString}" in en mode`);
+  }
+});
+
+test('Dashboard tooltips, prompt badges, and QuotaWidget refresh title respect RU and EN languages', async () => {
+  const apifyQuota = {
+    usedUsd: 0.5,
+    limitUsd: 5,
+    remainingUsd: 4.5,
+    pricePerPostUsd: 0.0027,
+    estimatedPostsRemaining: 1666,
+    estimatedFeedChecksRemaining: 138,
+    postsPerFeedCheck: 12,
+    planLabel: 'FREE',
+    refreshDate: '01.12',
+  };
+
+  for (const language of ['ru', 'en']) {
+    const app = harness(language, {
+      quotas: { instagram: null, instagramRefreshDate: null, apify: apifyQuota },
+    });
+    const initialTree = app.render();
+    app.flushEffects();
+    app.reads[0].resolve({
+      OPENAI_MODEL: savedModel,
+      CUSTOM_PROMPTS: JSON.stringify({ telegram: 'Custom telegram prompt' }),
+    });
+    await app.reads[0].promise;
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const dashboardTree = app.render();
+    assert.ok(
+      findNodes(dashboardTree, node => node.type === 'button' && node.props.title === app.words.fetchPostTitle).length === 1
+    );
+    assert.ok(
+      findNodes(dashboardTree, node => node.type === 'input' && node.props.title === app.words.networkCard.renameNetwork).length === 2
+    );
+
+    const [quotaNode] = findNodes(dashboardTree, el => typeof el.type === 'function' && el.type.name === 'QuotaWidget');
+    const quotaTree = quotaNode.type(quotaNode.props);
+    assert.ok(
+      findNodes(quotaTree, node => node.type === 'button' && node.props.title === app.words.refreshQuotas).length === 1
+    );
+
+    app.buttons(dashboardTree, app.words.tabs.settings)[0].props.onClick();
+    app.reads[1].resolve({
+      OPENAI_MODEL: savedModel,
+      CUSTOM_PROMPTS: JSON.stringify({ telegram: 'Custom telegram prompt' }),
+    });
+    await app.reads[1].promise;
+    const settingsTree = app.render();
+    app.buttons(settingsTree, app.words.settingsText.tabs.prompts)[0].props.onClick();
+    const promptsTree = app.render();
+    const promptsText = textOf(promptsTree);
+    assert.ok(promptsText.includes(app.words.settingsText.customBadge));
+    assert.ok(promptsText.includes(app.words.settingsText.resetToDefault));
+    if (language === 'ru') {
+      assert.ok(!promptsText.includes('Reset to default'));
+      assert.ok(!promptsText.includes('Custom'));
+    }
+  }
 });

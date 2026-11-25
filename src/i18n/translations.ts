@@ -12,6 +12,7 @@ export const translations = {
       apifyPostsRemaining: "~{count} posts remaining",
       apifyCreditsLine: "Credits: ${remaining} / ${limit} remaining (${used} used)",
       apifyPriceHint: "{price}/post · ~{checks} feed checks ({perCheck} posts/check)",
+      refreshQuotas: "Refresh quotas",
       tabs: {
         dashboard: "Dashboard",
         settings: "Settings"
@@ -52,11 +53,14 @@ export const translations = {
         mainPromptPlaceholder: "Marketer instruction...",
         promptsTabDesc: "Configure your personal default prompts for each platform. These will override system defaults.",
         platformPromptLabel: "Default prompt for ",
-        platformPromptPlaceholder: "Enter custom default prompt for this platform..."
+        platformPromptPlaceholder: "Enter custom default prompt for this platform...",
+        customBadge: "Custom",
+        resetToDefault: "Reset to default"
       },
       sourcePost: "Source Post",
       fetchLatest: "Fetch Latest",
       fetchByLink: "Fetch post by link",
+      fetchPostTitle: "Fetch post",
       scheduleDate: "Publish time (leave empty to publish now)",
       postPreview: "Post preview",
       postTextPlaceholder: "Instagram post text...",
@@ -106,6 +110,18 @@ export const translations = {
         published: "Published successfully!",
         publishedTo: "Published successfully to {network}!"
       },
+      alerts: {
+        noSourceText: "There is no source post text to rewrite.",
+        noSourceTextLoadFirst: "There is no source post text to rewrite. Fetch a post first.",
+        noNetworkPrompt: "This social network has no AI prompt configured.",
+        rewriteError: "Error for {network}: {message}",
+        noMedia: "No media files to publish.",
+        noReadyNetworks: "No ready networks to publish (enable a network and make sure it has text).",
+        publishError: "Publishing error: {message}",
+        publishNetworkError: "Publishing error for {network}: {message}",
+        fetchAccountsError: "Error fetching PostMyPost accounts: {message}",
+        deleteNetworkError: "Failed to delete {network}. Please try again."
+      },
       networkCard: {
         rewrite: "Rewrite text",
         publish: "Publish",
@@ -123,11 +139,13 @@ export const translations = {
         suggestPrompt: "Suggest prompt",
         suggestPromptConfirm: "Are you sure you want to replace the current prompt for this network?",
         suggestPromptError: "Could not identify the social network by name. Please ensure the name is correct.",
-        deleteNetwork: "Delete network"
+        deleteNetwork: "Delete network",
+        renameNetwork: "Rename network"
       },
       modals: {
         addNetworkTitle: "Connect Social Network",
         addNetworkDesc: "Select an account from your PostMyPost project to add to automation.",
+        addNetworkDefaultPrompt: "Adapt this post for publishing on {platform}...",
         noAccounts: "No accounts found. Make sure your PostMyPost Token and Project ID are correct in Settings.",
         platform: "Platform",
         added: "Added",
@@ -161,6 +179,12 @@ export const translations = {
         pubTypeYoutubeShorts: "YouTube Shorts (4)",
         tiktokOptions: "TikTok specific options",
         tiktokPrivacy: "Privacy Status",
+        tiktokPrivacyPublic: "Public",
+        tiktokPrivacyFriends: "Friends",
+        tiktokPrivacyPrivate: "Private",
+        tiktokAllowComment: "Allow comments",
+        tiktokAllowDuet: "Allow duet",
+        tiktokAllowStitch: "Allow stitch",
         pinterestPinLink: "PIN link (Pinterest)",
         pinterestPinLinkDesc: "Added as a link to Pinterest publication.",
         saveAndClose: "Save and close"
@@ -169,6 +193,12 @@ export const translations = {
     page: {
       title: "Cross Post Inst",
       welcome: "Welcome",
+      theme: {
+        toggle: "Toggle theme",
+        light: "Light",
+        dark: "Dark",
+        system: "System"
+      }
     }
   },
   ru: {
@@ -182,6 +212,7 @@ export const translations = {
       apifyPostsRemaining: "Осталось постов: ~{count}",
       apifyCreditsLine: "Кредиты: ${remaining} / ${limit} осталось (использовано ${used})",
       apifyPriceHint: "{price}/пост · ~{checks} проверок ленты (по {perCheck} постов)",
+      refreshQuotas: "Обновить квоты",
       tabs: {
         dashboard: "Дашборд",
         settings: "Настройки"
@@ -218,15 +249,18 @@ export const translations = {
           "gpt-5-mini": "GPT-5 mini (Прежняя)",
           "gpt-5-nano": "GPT-5 nano (Прежняя)"
         },
-        mainPromptLabel: "Основной Промпт (Main Prompt)",
+        mainPromptLabel: "Основной промпт",
         mainPromptPlaceholder: "Инструкция маркетолога...",
         promptsTabDesc: "Настройте свои персональные промпты по умолчанию для каждой платформы. Они будут использоваться вместо системных.",
         platformPromptLabel: "Промпт по умолчанию для ",
-        platformPromptPlaceholder: "Введите свой дефолтный промпт для этой платформы..."
+        platformPromptPlaceholder: "Введите свой дефолтный промпт для этой платформы...",
+        customBadge: "Свой",
+        resetToDefault: "Сбросить по умолчанию"
       },
       sourcePost: "Исходный пост",
       fetchLatest: "Получить последний",
       fetchByLink: "Получить пост по ссылке",
+      fetchPostTitle: "Получить пост",
       scheduleDate: "Время публикации (оставьте пустым для публикации сейчас)",
       postPreview: "Превью поста",
       postTextPlaceholder: "Текст поста из Instagram...",
@@ -276,6 +310,18 @@ export const translations = {
         published: "Успешно опубликовано!",
         publishedTo: "Успешно опубликовано в {network}!"
       },
+      alerts: {
+        noSourceText: "Нет исходного текста поста для переписывания.",
+        noSourceTextLoadFirst: "Нет исходного текста поста для переписывания. Сначала загрузите пост.",
+        noNetworkPrompt: "У этой соцсети нет инструкции (Prompt) для нейросети.",
+        rewriteError: "Ошибка для {network}: {message}",
+        noMedia: "Нет медиа файлов для публикации.",
+        noReadyNetworks: "Нет готовых сетей для публикации (нужно включить сеть и иметь текст).",
+        publishError: "Ошибка публикации: {message}",
+        publishNetworkError: "Ошибка публикации в {network}: {message}",
+        fetchAccountsError: "Ошибка получения аккаунтов PostMyPost: {message}",
+        deleteNetworkError: "Не удалось удалить {network}. Попробуйте ещё раз."
+      },
       networkCard: {
         rewrite: "Переписать текст",
         publish: "Опубликовать",
@@ -293,11 +339,13 @@ export const translations = {
         suggestPrompt: "Предложить промпт",
         suggestPromptConfirm: "Вы уверены, что хотите заменить текущий промпт для этой соцсети?",
         suggestPromptError: "Не удалось определить соцсеть по названию. Убедитесь, что название корректно.",
-        deleteNetwork: "Удалить соцсеть"
+        deleteNetwork: "Удалить соцсеть",
+        renameNetwork: "Переименовать сеть"
       },
       modals: {
         addNetworkTitle: "Подключить соцсеть",
         addNetworkDesc: "Выберите аккаунт из вашего проекта PostMyPost для добавления в автоматизацию.",
+        addNetworkDefaultPrompt: "Адаптируй этот пост для публикации в {platform}...",
         noAccounts: "Аккаунты не найдены. Убедитесь, что токен PostMyPost и ID проекта указаны верно в настройках.",
         platform: "Платформа",
         added: "Добавлено",
@@ -322,7 +370,7 @@ export const translations = {
         slideshowVideoCarousel: "Превращать в слайдшоу видео карусель",
         slideshowSinglePhoto: "Превращать в видео даже одно фото",
         slideshowDesc: "Если «Авто» отключено, выберите, какие типы контента конвертировать в видео.",
-        pubType: "Тип публикации (Publication Type)",
+        pubType: "Тип публикации",
         pubTypeNormal: "Обычный пост (1)",
         pubTypeShorts: "Shorts / Reels на YouTube/Rutube (4)",
         pubTypeVkWall: "Обычная публикация на стену VK (1)",
@@ -330,15 +378,27 @@ export const translations = {
         pubTypeYoutubeVideo: "Обычное видео YouTube (1)",
         pubTypeYoutubeShorts: "YouTube Shorts (4)",
         tiktokOptions: "Специфичные опции TikTok",
-        tiktokPrivacy: "Privacy Status",
+        tiktokPrivacy: "Приватность",
+        tiktokPrivacyPublic: "Публичный (для всех)",
+        tiktokPrivacyFriends: "Друзья",
+        tiktokPrivacyPrivate: "Только я (приватный)",
+        tiktokAllowComment: "Разрешить комментарии",
+        tiktokAllowDuet: "Разрешить дуэт",
+        tiktokAllowStitch: "Разрешить сшивание (Stitch)",
         pinterestPinLink: "Ссылка для ПИНА (Pinterest)",
-        pinterestPinLinkDesc: "Добавляется как link к публикации Pinterest.",
+        pinterestPinLinkDesc: "Добавляется как ссылка к публикации Pinterest.",
         saveAndClose: "Сохранить и закрыть"
       }
     },
     page: {
       title: "Cross Post Inst",
       welcome: "Добро пожаловать",
+      theme: {
+        toggle: "Переключить тему",
+        light: "Светлая",
+        dark: "Тёмная",
+        system: "Системная"
+      }
     }
   }
 } as const;

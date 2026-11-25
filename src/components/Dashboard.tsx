@@ -83,7 +83,7 @@ function QuotaWidget({ quotas, fetchQuotas, loading }: {
             onClick={(e) => { e.stopPropagation(); fetchQuotas(); }}
             disabled={loading}
             className="text-gray-400 hover:text-blue-600 disabled:opacity-50"
-            title="Обновить квоты"
+            title={t('dashboard', 'refreshQuotas')}
           >
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
@@ -416,7 +416,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
   const handleAdaptAll = async () => {
     if (!settingsReady) return;
     if (!post?.caption) {
-      alert("Нет исходного текста поста для переписывания.");
+      alert(t('dashboard', 'alerts.noSourceText'));
       return;
     }
 
@@ -454,7 +454,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
         } catch (error: any) {
           console.error("Rewrite Error:", error);
           newNetworks[i].status = 'error';
-          alert(`Ошибка для ${net.name}: ${error.message}`);
+          alert(formatDashboardText('alerts.rewriteError', { network: net.name, message: error.message }));
         }
       }
     });
@@ -603,7 +603,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
 
     if (error.code === 'TEXT_LIMIT_EXCEEDED') {
       const details = error.details || {};
-      const platform = details.platformLabel || details.networkName || 'platform';
+      const platform = details.platformLabel || details.networkName || (language === 'ru' ? 'соцсети' : 'platform');
       const parts: string[] = [];
       if (details.contentLength && details.contentMax) {
         parts.push(language === 'ru'
@@ -663,13 +663,13 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
   const handlePublishAll = async () => {
     if (publishingAll) return;
     if (!post?.mediaUrls || !post.mediaUrls.length) {
-      alert("Нет медиа файлов для публикации");
+      alert(t('dashboard', 'alerts.noMedia'));
       return;
     }
 
     const enabledNetworks = networks.filter((n) => n.enabled && (n.adaptedText || post.caption));
     if (enabledNetworks.length === 0) {
-      alert("Нет готовых сетей для публикации (нужно включить сеть и иметь текст).");
+      alert(t('dashboard', 'alerts.noReadyNetworks'));
       return;
     }
 
@@ -785,7 +785,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
           newNetworks[idx].errorMsg = err.message;
         }
       });
-      alert('Ошибка публикации: ' + err.message);
+      alert(formatDashboardText('alerts.publishError', { message: err.message }));
     } finally {
       setPublishingAll(false);
     }
@@ -804,7 +804,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
       const accountsArray = Array.isArray(data) ? data : (data?.data || data?.items || data?.accounts || []);
       setAvailableAccounts(accountsArray);
     } catch (e: any) {
-      alert("Error fetching PostMyPost accounts: " + e.message);
+      alert(formatDashboardText('alerts.fetchAccountsError', { message: e.message }));
       setAvailableAccounts([]);
     }
     setLoadingAccounts(false);
@@ -822,7 +822,9 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
       name: account.name || resolvedPlatform,
       enabled: true,
       model: apiKeys.OPENAI_MODEL || DEFAULT_OPENAI_MODEL,
-      prompt: `Адаптируй этот пост для публикации в ${normalizedPlatform || account.platform || account.name || ''}...`,
+      prompt: formatDashboardText('modals.addNetworkDefaultPrompt', {
+        platform: normalizedPlatform || account.platform || account.name || '',
+      }),
       accountId: account.id,
       platform: resolvedPlatform,
       ...(pmpChannelId !== undefined && pmpChannelId !== null && pmpChannelId !== '' ? { pmpChannelId } : {}),
@@ -854,14 +856,14 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
   const handleRewriteSingle = async (index: number) => {
     if (!settingsReady) return;
     if (!post?.caption) {
-      alert("Нет исходного текста поста для переписывания. Сначала загрузите пост.");
+      alert(t('dashboard', 'alerts.noSourceTextLoadFirst'));
       return;
     }
 
     const newNetworks = [...networks];
     const net = newNetworks[index];
     if (!net.prompt) {
-      alert("У этой соцсети нет инструкции(Prompt) для нейросети.");
+      alert(t('dashboard', 'alerts.noNetworkPrompt'));
       return;
     }
 
@@ -885,7 +887,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
     } catch (error: any) {
       console.error("Single Rewrite Error:", error);
       newNetworks[index].status = 'error';
-      alert(`Ошибка для ${net.name}: ${error.message}`);
+      alert(formatDashboardText('alerts.rewriteError', { network: net.name, message: error.message }));
     }
     setNetworks([...newNetworks]);
   };
@@ -893,7 +895,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
   const handlePublishSingle = async (index: number) => {
     if (networks[index]?.status === 'publishing') return;
     if (!post?.mediaUrls || !post.mediaUrls.length) {
-      alert("Нет медиа файлов для публикации");
+      alert(t('dashboard', 'alerts.noMedia'));
       return;
     }
     const newNetworks = [...networks];
@@ -979,7 +981,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
       console.error(err);
       newNetworks[index].status = 'error';
       newNetworks[index].errorMsg = err.message;
-      alert(`Ошибка публикации в ${networks[index].name}: ` + err.message);
+      alert(formatDashboardText('alerts.publishNetworkError', { network: networks[index].name, message: err.message }));
     }
     setNetworks([...newNetworks]);
   };
@@ -988,13 +990,18 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
     const net = networks[index];
     if (!net._docId && !net.accountId && !net.name) return;
 
-    // Remove from UI
+    const previousNetworks = networks;
     const newNetworks = networks.filter((_, i) => i !== index);
     setNetworks(newNetworks);
 
-    // Remove from backend
-    const { deleteSocialNetwork } = await import('@/app/actions');
-    await deleteSocialNetwork(net._docId || net.accountId || net.name);
+    try {
+      const { deleteSocialNetwork } = await import('@/app/actions');
+      await deleteSocialNetwork(String(net._docId || net.accountId || net.name));
+    } catch (e) {
+      console.error(e);
+      setNetworks(previousNetworks);
+      alert(formatDashboardText('alerts.deleteNetworkError', { network: net.name }));
+    }
   };
 
   return (
@@ -1125,6 +1132,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
                         value={apiKeys[field.id as keyof typeof apiKeys]}
                         labels={translations[language].dashboard.settingsText.models}
                         onChange={saveModel}
+                        ariaLabel={t('dashboard', 'settingsText.fields.OPENAI_MODEL.label')}
                         className="flex-1 border p-2 rounded-md bg-white dark:bg-zinc-900"
                       />
                     ) : (
@@ -1185,7 +1193,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
                       <div key={platform} className="grid gap-2 p-4 bg-gray-50 dark:bg-zinc-800 rounded-lg border border-gray-100 dark:border-zinc-800 relative">
                         <label className="text-sm font-semibold capitalize flex items-center justify-between">
                           <span>{t('dashboard', 'settingsText.platformPromptLabel')} {platform}</span>
-                          {isCustom && <span className="text-[10px] bg-blue-100 text-blue-800 px-2 py-0.5 rounded-full">Custom</span>}
+                          {isCustom && <span className="text-[10px] bg-blue-100 text-blue-800 px-2 py-0.5 rounded-full">{t('dashboard', 'settingsText.customBadge')}</span>}
                         </label>
                         <textarea
                           value={currentPrompt}
@@ -1209,7 +1217,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
                               }}
                               className="text-xs text-red-500 hover:text-red-700 font-medium px-2 py-1"
                             >
-                              Reset to default
+                              {t('dashboard', 'settingsText.resetToDefault')}
                             </button>
                           ) : (
                             <div /> // Spacer
@@ -1267,7 +1275,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
                           onClick={handleFetchByLink}
                           disabled={loading || !fetchLink}
                           className="rounded-lg bg-gray-100 p-2 hover:bg-gray-200 dark:bg-zinc-800 dark:hover:bg-zinc-700"
-                          title="Получить пост"
+                          title={t('dashboard', 'fetchPostTitle')}
                         >
                           <Search className="h-4 w-4" />
                         </button>
@@ -1473,7 +1481,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
                                 onBlur={() => {
                                   saveSocialNetwork(net._docId || net.accountId || net.name, networks[idx]);
                                 }}
-                                title="Rename network"
+                                title={t('dashboard', 'networkCard.renameNetwork')}
                               />
                               {!platformLabel && net.status === 'loading' && <RefreshCw className="h-3 w-3 animate-spin text-gray-400" />}
                             </div>
@@ -1630,7 +1638,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
 
       {/* Add Network Modal */}
       {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="w-full max-w-lg rounded-xl bg-white dark:bg-zinc-900 p-6 shadow-2xl relative">
             <button
               onClick={() => setIsModalOpen(false)}
@@ -1690,7 +1698,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
         const advPlatform = resolveNetworkPlatform(advNet);
         const pubType = Number(advNet.publishingSettings?.publicationType || 1);
         return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div className="w-full max-w-lg rounded-xl bg-white dark:bg-zinc-900 p-6 shadow-2xl relative max-h-[90vh] overflow-y-auto">
             <button
               onClick={() => {
@@ -1871,23 +1879,27 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
                         setNetworks(newNets);
                       }}
                     >
-                      <option value="1">Public</option>
-                      <option value="2">Friends</option>
-                      <option value="3">Private</option>
+                      <option value="1">{t('dashboard', 'modals.tiktokPrivacyPublic')}</option>
+                      <option value="2">{t('dashboard', 'modals.tiktokPrivacyFriends')}</option>
+                      <option value="3">{t('dashboard', 'modals.tiktokPrivacyPrivate')}</option>
                     </select>
                   </div>
 
-                  {['comment', 'duet', 'stitch'].map(opt => (
-                    <label key={opt} className="flex items-center justify-between text-sm text-gray-700 dark:text-gray-300">
-                      <span className="capitalize">Allow {opt}</span>
+                  {[
+                    { key: 'tiktokComment' as const, labelKey: 'modals.tiktokAllowComment' },
+                    { key: 'tiktokDuet' as const, labelKey: 'modals.tiktokAllowDuet' },
+                    { key: 'tiktokStitch' as const, labelKey: 'modals.tiktokAllowStitch' },
+                  ].map(opt => (
+                    <label key={opt.key} className="flex items-center justify-between text-sm text-gray-700 dark:text-gray-300">
+                      <span>{t('dashboard', opt.labelKey)}</span>
                       <input
                         type="checkbox"
                         className="rounded border-gray-300 dark:border-zinc-600 w-4 h-4 text-blue-600 focus:ring-blue-500"
-                        checked={advNet.publishingSettings?.[`tiktok${opt.charAt(0).toUpperCase() + opt.slice(1)}` as keyof PublishingSettings] as boolean ?? true}
+                        checked={advNet.publishingSettings?.[opt.key] ?? true}
                         onChange={(e) => {
                           const newNets = [...networks];
                           const st = { ...(newNets[advIdx].publishingSettings || {}) };
-                          (st as any)[`tiktok${opt.charAt(0).toUpperCase() + opt.slice(1)}`] = e.target.checked;
+                          st[opt.key] = e.target.checked;
                           newNets[advIdx] = { ...newNets[advIdx], publishingSettings: st };
                           setNetworks(newNets);
                         }}

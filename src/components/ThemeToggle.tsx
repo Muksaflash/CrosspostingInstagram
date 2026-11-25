@@ -4,9 +4,11 @@ import { useTheme } from "next-themes";
 import { useEffect, useState } from "react";
 import { Moon, Sun, Monitor } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
+import { useLanguage } from "@/components/LanguageProvider";
 
 export function ThemeToggle() {
   const { theme, setTheme } = useTheme();
+  const { t } = useLanguage();
   const [mounted, setMounted] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
 
@@ -27,7 +29,7 @@ export function ThemeToggle() {
       <button
         onClick={toggleDropdown}
         className="flex items-center justify-center w-9 h-9 rounded-full bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 shadow-sm text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 focus:outline-none transition-colors"
-        aria-label="Toggle theme"
+        aria-label={t('page', 'theme.toggle')}
       >
         <AnimatePresence mode="wait" initial={false}>
           {theme === "light" && (
@@ -85,7 +87,7 @@ export function ThemeToggle() {
                 }`}
               >
                 <Sun size={16} />
-                Светлая
+                {t('page', 'theme.light')}
               </button>
               <button
                 onClick={() => { setTheme("dark"); closeDropdown(); }}
@@ -96,7 +98,7 @@ export function ThemeToggle() {
                 }`}
               >
                 <Moon size={16} />
-                Темная
+                {t('page', 'theme.dark')}
               </button>
               <button
                 onClick={() => { setTheme("system"); closeDropdown(); }}
@@ -107,7 +109,7 @@ export function ThemeToggle() {
                 }`}
               >
                 <Monitor size={16} />
-                Системная
+                {t('page', 'theme.system')}
               </button>
             </div>
           </motion.div>
