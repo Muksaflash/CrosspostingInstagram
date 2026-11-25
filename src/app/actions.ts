@@ -651,34 +651,6 @@ export async function deleteSocialNetwork(docId: string) {
   }
 }
 
-export async function publishPost(mediaUrls: string[], caption: string, accounts: number[]) {
-  const session = await auth();
-  if (!session?.user) throw new Error("Unauthorized");
-
-  const settings = await getUserSettings();
-  const token = settings?.POSTMYPOST_TOKEN;
-  if (!token) throw new Error("POSTMYPOST_TOKEN not configured in settings");
-
-  const { uploadMediaUrlsToPostMyPost, createPublication } = await import("@/lib/postmypost");
-  
-  const projectIdStr = settings?.POSTMYPOST_PROJECT_ID;
-  if (!projectIdStr) throw new Error("POSTMYPOST_PROJECT_ID not configured in settings");
-  const projectId = parseInt(projectIdStr, 10);
-
-  const fileIds = await uploadMediaUrlsToPostMyPost(mediaUrls, token, projectId);
-
-  // GAS used publication_status: 5 (Published?)
-  const params = {
-    project_id: projectId, 
-    account_ids: accounts,
-    content: caption,
-    file_ids: fileIds,
-    publication_status: 5 
-  };
-
-  return await createPublication(params, token);
-}
-
 function formatResetDate(resetEpochMs: number): string {
   if (!resetEpochMs) return "";
   const resetDate = new Date(resetEpochMs);

@@ -7,6 +7,7 @@ import { translations } from "@/i18n/translations";
 import { DEFAULT_OPENAI_MODEL } from "@/lib/openaiModels";
 import OpenAiModelSelect from "@/components/OpenAiModelSelect";
 import { defaultPrompts, PLATFORM_KEYS, type PlatformKey, detectPlatform } from "@/lib/prompts";
+import { normalizePlatformKey } from "@/lib/platformTextLimits";
 import { type SocialNetwork, type PublishingSettings } from "@/lib/types";
 import { type InstagramPost } from "@/lib/instagram";
 import Image from "next/image";
@@ -19,6 +20,9 @@ import { enUS as enLocale } from "date-fns/locale/en-US";
 
 registerLocale("ru", ruLocale);
 registerLocale("en", enLocale);
+
+const resolveNetworkPlatform = (net: { pmpChannelId?: string | number; platform?: string; name?: string }) =>
+  normalizePlatformKey(net);
 
 
 function QuotaWidget({ quotas, fetchQuotas, loading }: {
@@ -284,7 +288,15 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
 
   const handleSuggestPrompt = (idx: number) => {
     const net = networks[idx];
-    const platform = detectPlatform(net.name);
+    const resolvedPlatform = resolveNetworkPlatform(net);
+    const mappedPlatform = resolvedPlatform === 'vk'
+      ? 'vkontakte'
+      : resolvedPlatform === 'x'
+        ? 'twitter'
+        : resolvedPlatform;
+    const platform: PlatformKey | null = (PLATFORM_KEYS as readonly string[]).includes(mappedPlatform)
+      ? (mappedPlatform as PlatformKey)
+      : detectPlatform(net.name);
     if (!platform) {
       alert(t('dashboard', 'networkCard.suggestPromptError'));
       return;
@@ -531,12 +543,6 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
         : 'Could not create the slideshow for publishing. Please try again. If the error repeats, contact the administrator.';
     }
 
-    if (error.code === 'SLIDESHOW_SERVICE_NOT_CONFIGURED') {
-      return language === 'ru'
-        ? 'Не получилось создать слайдшоу для публикации. Проверьте настройки или обратитесь к администратору.'
-        : 'Could not create the slideshow for publishing. Check the settings or contact the administrator.';
-    }
-
     if (error.code === 'TIKTOK_REQUIRES_SINGLE_VIDEO') {
       return language === 'ru'
         ? 'Не получилось подготовить публикацию для TikTok: TikTok принимает только один видеофайл. Попробуйте ещё раз. Если ошибка повторится, обратитесь к администратору.'
@@ -575,8 +581,8 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
   const getFetchPostErrorMessage = (error: { code?: string; message?: string }) => {
     if (error.code === 'INSTAGRAM_LINK_NOT_FOUND') {
       return language === 'ru'
-        ? 'Instagram сейчас не отдал ссылку на медиа. Обычно это временный сбой подключенного сервиса RapidAPI. Попробуйте ещё раз через минуту или получите пост по прямой ссылке.'
-        : 'Instagram did not return the media link right now. This is usually a temporary issue with the connected RapidAPI service. Try again in a minute or fetch the post by direct link.';
+        ? 'Instagram сейчас не отдал ссылку на медиа. Обычно это временный сбой источника данных. Попробуйте ещё раз через минуту или получите пост по прямой ссылке.'
+        : 'Instagram did not return the media link right now. This is usually a temporary issue with the data source. Try again in a minute or fetch the post by direct link.';
     }
 
     if (error.code === 'INSTAGRAM_EMPTY_RESPONSE') {
@@ -753,13 +759,21 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
   };
 
   const handleAddNetwork = (account: any) => {
+    const pmpChannelId = account.channel_id ?? account.chanel_id;
+    const normalizedPlatform = normalizePlatformKey({
+      pmpChannelId,
+      platform: account.platform,
+      name: account.name,
+    });
+    const resolvedPlatform = normalizedPlatform || account.platform || '';
     const newNetwork: SocialNetwork = {
-      name: account.name || account.platform,
+      name: account.name || resolvedPlatform,
       enabled: true,
       model: apiKeys.OPENAI_MODEL || DEFAULT_OPENAI_MODEL,
-      prompt: `Адаптируй этот пост для публикации в ${account.platform}...`,
+      prompt: `Адаптируй этот пост для публикации в ${normalizedPlatform || account.platform || account.name || ''}...`,
       accountId: account.id,
-      platform: account.platform,
+      platform: resolvedPlatform,
+      ...(pmpChannelId !== undefined && pmpChannelId !== null && pmpChannelId !== '' ? { pmpChannelId } : {}),
       status: 'idle',
       publishingSettings: {
         slideshowMode: 'auto',
@@ -1434,7 +1448,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
                                   </button>
                                   <button
                                     onClick={() => {
-                                      if (confirm(`{t('dashboard', 'networkCard.deleteNetwork')} ${net.name}?`)) {
+                                      if (confirm(`${t('dashboard', 'networkCard.deleteNetwork')} ${net.name}?`)) {
                                         handleDeleteNetwork(idx);
                                         setExpandedSettingsIdx(null);
                                       }
@@ -1449,6 +1463,14 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
                             </div>
                           </div>
                         </div>
+
+                        {resolveNetworkPlatform(net) === 'vk' && (
+                          <p className="-mt-1 mb-2 text-xs text-gray-500 dark:text-gray-400">
+                            {Number(net.publishingSettings?.publicationType || 1) === 4
+                              ? t('dashboard', 'networkCard.vkDestinationClips')
+                              : t('dashboard', 'networkCard.vkDestinationWall')}
+                          </p>
+                        )}
 
                         {net.enabled && (
                           <div className="space-y-4 pt-4 mt-2 border-t border-gray-100 dark:border-zinc-800">
@@ -1574,12 +1596,17 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
               <div className="max-h-96 overflow-y-auto space-y-3">
                 {availableAccounts.map((acc: any) => {
                   const isAdded = networks.some(n => n.accountId === acc.id);
+                  const resolvedPlatform = normalizePlatformKey({
+                    pmpChannelId: acc.channel_id ?? acc.chanel_id,
+                    platform: acc.platform,
+                    name: acc.name,
+                  }) || acc.platform || '-';
                   return (
                     <div key={acc.id} className="flex items-center justify-between p-3 rounded-lg border border-gray-200 dark:border-zinc-700 hover:border-blue-200 hover:bg-blue-50/50 transition-colors">
                       <div>
-                        <p className="font-medium text-gray-900 dark:text-gray-100">{acc.name || acc.platform}</p>
+                        <p className="font-medium text-gray-900 dark:text-gray-100">{acc.name || resolvedPlatform}</p>
                         <p className="text-xs text-gray-500 dark:text-gray-400 flex gap-2">
-                          <span>{t('dashboard', 'modals.platform')}: <span className="capitalize">{acc.platform}</span></span>
+                          <span>{t('dashboard', 'modals.platform')}: <span className="capitalize">{resolvedPlatform}</span></span>
                           <span>({acc.id})</span>
                         </p>
                       </div>
@@ -1600,13 +1627,17 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
       )}
 
       {/* Advanced Settings Modal */}
-      {advancedSettingsIdx !== null && networks[advancedSettingsIdx] && (
+      {advancedSettingsIdx !== null && networks[advancedSettingsIdx] && (() => {
+        const advIdx = advancedSettingsIdx;
+        const advNet = networks[advIdx];
+        const advPlatform = resolveNetworkPlatform(advNet);
+        const pubType = Number(advNet.publishingSettings?.publicationType || 1);
+        return (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
           <div className="w-full max-w-lg rounded-xl bg-white dark:bg-zinc-900 p-6 shadow-2xl relative max-h-[90vh] overflow-y-auto">
             <button
               onClick={() => {
-                const net = networks[advancedSettingsIdx];
-                saveSocialNetwork(net._docId || net.accountId || net.name, net);
+                saveSocialNetwork(advNet._docId || advNet.accountId || advNet.name, advNet);
                 setAdvancedSettingsIdx(null);
               }}
               className="absolute right-4 top-4 text-gray-400 hover:text-gray-600 dark:text-gray-400"
@@ -1614,7 +1645,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
               <X className="h-5 w-5" />
             </button>
             <h2 className="text-xl font-bold mb-2">{t('dashboard', 'modals.advSettingsTitle')}</h2>
-            <p className="text-sm text-gray-500 dark:text-gray-400 mb-6 font-medium bg-gray-50 dark:bg-zinc-800 p-2 rounded inline-block">{networks[advancedSettingsIdx].name}</p>
+            <p className="text-sm text-gray-500 dark:text-gray-400 mb-6 font-medium bg-gray-50 dark:bg-zinc-800 p-2 rounded inline-block">{advNet.name}</p>
 
             <div className="space-y-5">
               <div className="space-y-2">
@@ -1624,14 +1655,15 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
                     { id: 'single_image', label: t('dashboard', 'modals.filterSingleImage') },
                     { id: 'single_video', label: t('dashboard', 'modals.filterSingleVideo') },
                     { id: 'carousel', label: t('dashboard', 'modals.filterCarousel') },
+                    { id: 'video_carousel', label: t('dashboard', 'modals.filterVideoCarousel') },
                     { id: 'mixed_carousel', label: t('dashboard', 'modals.filterMixedCarousel') }
                   ].map(option => {
-                    let currentFilters = networks[advancedSettingsIdx].publishingSettings?.contentFilter;
+                    let currentFilters = advNet.publishingSettings?.contentFilter;
                     // Migrate legacy values to array
                     if (!Array.isArray(currentFilters)) {
                       if (currentFilters === 'only_reels') currentFilters = ['single_video'];
-                      else if (currentFilters === 'exclude_reels') currentFilters = ['single_image', 'carousel', 'mixed_carousel'];
-                      else currentFilters = ['single_image', 'single_video', 'carousel', 'mixed_carousel']; // 'none' or undefined
+                      else if (currentFilters === 'exclude_reels') currentFilters = ['single_image', 'carousel', 'video_carousel', 'mixed_carousel'];
+                      else currentFilters = ['single_image', 'single_video', 'carousel', 'video_carousel', 'mixed_carousel']; // 'none' or undefined
                     }
                     const isChecked = currentFilters.includes(option.id);
                     return (
@@ -1641,7 +1673,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
                           checked={isChecked}
                           onChange={(e) => {
                             const newNets = [...networks];
-                            const st = newNets[advancedSettingsIdx].publishingSettings || {};
+                            const st = { ...(newNets[advIdx].publishingSettings || {}) };
                             let filters = [...(currentFilters as string[])];
                             if (e.target.checked) {
                               filters.push(option.id);
@@ -1649,7 +1681,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
                               filters = filters.filter(f => f !== option.id);
                             }
                             st.contentFilter = filters;
-                            newNets[advancedSettingsIdx].publishingSettings = st;
+                            newNets[advIdx] = { ...newNets[advIdx], publishingSettings: st };
                             setNetworks(newNets);
                           }}
                           className="w-4 h-4 text-blue-600 rounded focus:ring-blue-500"
@@ -1669,19 +1701,19 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
                     <input
                       type="checkbox"
                       checked={
-                        !Array.isArray(networks[advancedSettingsIdx].publishingSettings?.slideshowMode) &&
-                        networks[advancedSettingsIdx].publishingSettings?.slideshowMode !== 'never' &&
-                        networks[advancedSettingsIdx].publishingSettings?.slideshowMode !== 'always'
+                        !Array.isArray(advNet.publishingSettings?.slideshowMode) &&
+                        advNet.publishingSettings?.slideshowMode !== 'never' &&
+                        advNet.publishingSettings?.slideshowMode !== 'always'
                       }
                       onChange={(e) => {
                         const newNets = [...networks];
-                        const st = newNets[advancedSettingsIdx].publishingSettings || {};
+                        const st = { ...(newNets[advIdx].publishingSettings || {}) };
                         if (e.target.checked) {
                           st.slideshowMode = 'auto';
                         } else {
                           st.slideshowMode = []; // Disable auto, start with empty array
                         }
-                        newNets[advancedSettingsIdx].publishingSettings = st;
+                        newNets[advIdx] = { ...newNets[advIdx], publishingSettings: st };
                         setNetworks(newNets);
                       }}
                       className="w-4 h-4 text-blue-600 rounded focus:ring-blue-500"
@@ -1690,19 +1722,20 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
                   </label>
 
                   {(() => {
-                    let currentModes = networks[advancedSettingsIdx].publishingSettings?.slideshowMode;
+                    let currentModes = advNet.publishingSettings?.slideshowMode;
                     const isAuto = !Array.isArray(currentModes) && currentModes !== 'never' && currentModes !== 'always';
 
                     if (isAuto) return null;
 
                     if (!Array.isArray(currentModes)) {
-                      if (currentModes === 'always') currentModes = ['mixed_carousel', 'photo_carousel', 'single_image'];
+                      if (currentModes === 'always') currentModes = ['mixed_carousel', 'photo_carousel', 'video_carousel', 'single_image'];
                       else currentModes = []; // 'never'
                     }
 
                     return [
                       { id: 'mixed_carousel', label: t('dashboard', 'modals.slideshowMixedCarousel') },
                       { id: 'photo_carousel', label: t('dashboard', 'modals.slideshowPhotoCarousel') },
+                      { id: 'video_carousel', label: t('dashboard', 'modals.slideshowVideoCarousel') },
                       { id: 'single_image', label: t('dashboard', 'modals.slideshowSinglePhoto') }
                     ].map(option => (
                       <label key={option.id} className="flex items-center gap-2 cursor-pointer ml-4">
@@ -1711,7 +1744,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
                           checked={(currentModes as string[]).includes(option.id)}
                           onChange={(e) => {
                             const newNets = [...networks];
-                            const st = newNets[advancedSettingsIdx].publishingSettings || {};
+                            const st = { ...(newNets[advIdx].publishingSettings || {}) };
                             let modes = [...(currentModes as string[])];
                             if (e.target.checked) {
                               modes.push(option.id);
@@ -1719,7 +1752,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
                               modes = modes.filter(m => m !== option.id);
                             }
                             st.slideshowMode = modes;
-                            newNets[advancedSettingsIdx].publishingSettings = st;
+                            newNets[advIdx] = { ...newNets[advIdx], publishingSettings: st };
                             setNetworks(newNets);
                           }}
                           className="w-4 h-4 text-blue-600 rounded focus:ring-blue-500"
@@ -1732,25 +1765,46 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
                 <p className="text-xs text-gray-500 dark:text-gray-400">{t('dashboard', 'modals.slideshowDesc')}</p>
               </div>
 
-              <div className="space-y-2 border-t pt-4">
-                <label className="text-sm font-semibold block text-gray-700 dark:text-gray-300">{t('dashboard', 'modals.pubType')}</label>
-                <select
-                  className="w-full border rounded-md p-2 text-sm focus:border-blue-500 outline-none"
-                  value={networks[advancedSettingsIdx].publishingSettings?.publicationType || 1}
-                  onChange={(e) => {
-                    const newNets = [...networks];
-                    const st = newNets[advancedSettingsIdx].publishingSettings || {};
-                    st.publicationType = Number(e.target.value);
-                    newNets[advancedSettingsIdx].publishingSettings = st;
-                    setNetworks(newNets);
-                  }}
-                >
-                  <option value="1">{t('dashboard', 'modals.pubTypeNormal')}</option>
-                  <option value="4">{t('dashboard', 'modals.pubTypeShorts')}</option>
-                </select>
-              </div>
+              {['vk', 'youtube', 'rutube', 'instagram', ''].includes(advPlatform) && (
+                <div className="space-y-2 border-t pt-4">
+                  <label className="text-sm font-semibold block text-gray-700 dark:text-gray-300">{t('dashboard', 'modals.pubType')}</label>
+                  <select
+                    className="w-full border rounded-md p-2 text-sm focus:border-blue-500 outline-none"
+                    value={pubType}
+                    onChange={(e) => {
+                      const newNets = [...networks];
+                      const st = { ...(newNets[advIdx].publishingSettings || {}) };
+                      st.publicationType = Number(e.target.value);
+                      newNets[advIdx] = { ...newNets[advIdx], publishingSettings: st };
+                      setNetworks(newNets);
+                    }}
+                  >
+                    <option value="1">
+                      {advPlatform === 'vk'
+                        ? t('dashboard', 'modals.pubTypeVkWall')
+                        : advPlatform === 'youtube'
+                          ? t('dashboard', 'modals.pubTypeYoutubeVideo')
+                          : t('dashboard', 'modals.pubTypeNormal')}
+                    </option>
+                    <option value="4">
+                      {advPlatform === 'vk'
+                        ? t('dashboard', 'modals.pubTypeVkClips')
+                        : advPlatform === 'youtube'
+                          ? t('dashboard', 'modals.pubTypeYoutubeShorts')
+                          : t('dashboard', 'modals.pubTypeShorts')}
+                    </option>
+                  </select>
+                  {advPlatform === 'vk' && (
+                    <p className="text-xs text-gray-500 dark:text-gray-400">
+                      {pubType === 4
+                        ? t('dashboard', 'networkCard.vkDestinationClips')
+                        : t('dashboard', 'networkCard.vkDestinationWall')}
+                    </p>
+                  )}
+                </div>
+              )}
 
-              {networks[advancedSettingsIdx].platform?.toLowerCase().includes('tiktok') && (
+              {advPlatform === 'tiktok' && (
                 <div className="space-y-3 border-t pt-4 bg-gray-50 dark:bg-zinc-800 p-4 rounded-lg">
                   <h3 className="text-sm font-semibold text-gray-900 dark:text-gray-100">{t('dashboard', 'modals.tiktokOptions')}</h3>
 
@@ -1758,12 +1812,12 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
                     <label className="text-sm text-gray-700 dark:text-gray-300">{t('dashboard', 'modals.tiktokPrivacy')}</label>
                     <select
                       className="border rounded px-2 py-1 text-sm bg-white dark:bg-zinc-900"
-                      value={networks[advancedSettingsIdx].publishingSettings?.tiktokPrivacyStatus || 1}
+                      value={advNet.publishingSettings?.tiktokPrivacyStatus || 1}
                       onChange={(e) => {
                         const newNets = [...networks];
-                        const st = newNets[advancedSettingsIdx].publishingSettings || {};
+                        const st = { ...(newNets[advIdx].publishingSettings || {}) };
                         st.tiktokPrivacyStatus = Number(e.target.value);
-                        newNets[advancedSettingsIdx].publishingSettings = st;
+                        newNets[advIdx] = { ...newNets[advIdx], publishingSettings: st };
                         setNetworks(newNets);
                       }}
                     >
@@ -1777,35 +1831,35 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
                     <label key={opt} className="flex items-center justify-between text-sm text-gray-700 dark:text-gray-300">
                       <span className="capitalize">Allow {opt}</span>
                       <input
-                              type="checkbox"
-                              className="rounded border-gray-300 dark:border-zinc-600 w-4 h-4 text-blue-600 focus:ring-blue-500"
-                              checked={networks[advancedSettingsIdx].publishingSettings?.[`tiktok${opt.charAt(0).toUpperCase() + opt.slice(1)}` as keyof PublishingSettings] as boolean ?? true}
-                              onChange={(e) => {
-                                const newNets = [...networks];
-                                const st = newNets[advancedSettingsIdx].publishingSettings || {};
-                                (st as any)[`tiktok${opt.charAt(0).toUpperCase() + opt.slice(1)}`] = e.target.checked;
-                                newNets[advancedSettingsIdx].publishingSettings = st;
-                                setNetworks(newNets);
-                              }}
-                            />
-                          </label>
-                        ))}
+                        type="checkbox"
+                        className="rounded border-gray-300 dark:border-zinc-600 w-4 h-4 text-blue-600 focus:ring-blue-500"
+                        checked={advNet.publishingSettings?.[`tiktok${opt.charAt(0).toUpperCase() + opt.slice(1)}` as keyof PublishingSettings] as boolean ?? true}
+                        onChange={(e) => {
+                          const newNets = [...networks];
+                          const st = { ...(newNets[advIdx].publishingSettings || {}) };
+                          (st as any)[`tiktok${opt.charAt(0).toUpperCase() + opt.slice(1)}`] = e.target.checked;
+                          newNets[advIdx] = { ...newNets[advIdx], publishingSettings: st };
+                          setNetworks(newNets);
+                        }}
+                      />
+                    </label>
+                  ))}
                 </div>
               )}
 
-              {networks[advancedSettingsIdx].platform?.toLowerCase().includes('pinterest') && (
+              {advPlatform === 'pinterest' && (
                 <div className="space-y-2 border-t pt-4">
                   <label className="text-sm font-semibold block text-gray-700 dark:text-gray-300">{t('dashboard', 'modals.pinterestPinLink')}</label>
                   <input
                     type="url"
                     placeholder="https://test.com"
                     className="w-full border rounded-md p-2 text-sm focus:border-blue-500 outline-none"
-                    value={networks[advancedSettingsIdx].publishingSettings?.pinterestLink || ''}
+                    value={advNet.publishingSettings?.pinterestLink || ''}
                     onChange={(e) => {
                       const newNets = [...networks];
-                      const st = newNets[advancedSettingsIdx].publishingSettings || {};
+                      const st = { ...(newNets[advIdx].publishingSettings || {}) };
                       st.pinterestLink = e.target.value;
-                      newNets[advancedSettingsIdx].publishingSettings = st;
+                      newNets[advIdx] = { ...newNets[advIdx], publishingSettings: st };
                       setNetworks(newNets);
                     }}
                   />
@@ -1817,8 +1871,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
             <div className="mt-6 pt-4 border-t flex justify-end">
               <button
                 onClick={() => {
-                  const net = networks[advancedSettingsIdx];
-                  saveSocialNetwork(net._docId || net.accountId || net.name, net);
+                  saveSocialNetwork(advNet._docId || advNet.accountId || advNet.name, advNet);
                   setAdvancedSettingsIdx(null);
                 }}
                 className="bg-blue-600 text-white px-5 py-2 rounded-lg text-sm font-medium hover:bg-blue-700 transition-colors"
@@ -1828,7 +1881,8 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

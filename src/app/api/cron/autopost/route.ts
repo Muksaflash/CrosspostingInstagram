@@ -1,67 +1,78 @@
 import { NextResponse } from "next/server";
+import { FieldValue, type DocumentReference, type QueryDocumentSnapshot } from "firebase-admin/firestore";
 import { firestore } from "@/lib/firebase-admin";
 import { safeCompare } from "@/lib/security";
-import { getRecentInstagramPosts, prepareInstagramMediaForPublish, type InstagramPost, type PreparedInstagramMedia } from "@/lib/instagram";
+import {
+  getRecentInstagramPosts,
+  prepareInstagramMediaForPublish,
+  type InstagramPost,
+  type PreparedInstagramMedia,
+} from "@/lib/instagram";
 import { getRecentInstagramPostsViaApify } from "@/lib/apify";
 import { type SocialNetwork } from "@/lib/types";
 import { adaptText } from "@/lib/openai";
 import { DEFAULT_OPENAI_MODEL } from "@/lib/openaiModels";
-import { uploadMediaUrlsToPostMyPost, uploadFileToPostMyPost, createPublication, getPostMyPostAccounts, type PostMyPostFileId } from "@/lib/postmypost";
+import {
+  uploadMediaUrlsToPostMyPost,
+  uploadFileToPostMyPost,
+  createPublication,
+  getPostMyPostAccounts,
+  type PostMyPostFileId,
+} from "@/lib/postmypost";
 import { createSlideshowFile, type SlideshowFile } from "@/lib/slideshow";
 import { ensurePublicationTextLimits } from "@/lib/publishingText";
+import {
+  classifyPostMedia,
+  isPinterestNetwork,
+  isTikTokNetwork,
+  matchesContentFilter,
+  shouldUseSlideshow,
+} from "@/lib/publishingRules";
+import {
+  buildPublicationLockId,
+  comparePostsByTakenAt,
+  computeBaselinePostKeys,
+  getPostIdentityKeys,
+  isPostEligible,
+  normalizeAutopostIdentity,
+} from "@/lib/autopostLogic";
 import { getAutoPostedTracker, addPostToTracker } from "@/app/actions";
 
 export const runtime = "nodejs";
 export const maxDuration = 300; // Allow 5 mins for cron execution if on Vercel Pro
-export const dynamic = 'force-dynamic'; // Ensure it's not cached
-
-const TRIAL_RELEASE_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
-const AUTOPOST_ENABLE_BOUNDARY_GRACE_MS = 10 * 60 * 1000;
+export const dynamic = "force-dynamic"; // Ensure it's not cached
 
 type AutoPostBaseline = {
   postKeys: Set<string>;
   created: boolean;
 };
 
-function getPostIdentityKeys(post: InstagramPost): string[] {
-  return [post.postKey, post.shortcode, post.instagramMediaId].filter(
-    (val): val is string => typeof val === "string" && val.length > 0
-  );
-}
+type AutopostCandidate = {
+  net: SocialNetwork;
+  accountId: string;
+  accountIdValue: string | number;
+  lockId: string;
+  lockRef: DocumentReference;
+};
 
-/**
- * Checks if a post is eligible for auto-posting.
- */
-function isPostEligible(
-  post: InstagramPost,
-  enabledAtTime: number,
-  trackers: string[],
-  baselinePostKeys: Set<string>
-): boolean {
-  const postTimeMs = post.takenAt * 1000;
-  const identityKeys = getPostIdentityKeys(post);
-  if (identityKeys.some((key) => trackers.includes(key))) return false;
-  if (postTimeMs >= enabledAtTime) return true;
+type NetworkUiUpdate = {
+  docId: string;
+  data: {
+    adaptedText?: string;
+    adaptedTitle?: string;
+    textLimitAdjusted?: boolean;
+    textLimitPlatform?: string;
+    status: "success" | "error";
+    errorMsg: string;
+  };
+};
 
-  // Instagram Trial Reels can become visible on the public profile after their
-  // original takenAt time. If they were not visible when auto-posting was
-  // initialized, allow a small pre-enable window to catch that release.
-  if (postTimeMs < enabledAtTime - TRIAL_RELEASE_LOOKBACK_MS) return false;
-  if (identityKeys.some((key) => baselinePostKeys.has(key))) return false;
-
-  return true;
-}
-
-/**
- * Comparator to sort posts from oldest to newest.
- */
-function comparePostsByTakenAt(a: InstagramPost, b: InstagramPost): number {
-  return a.takenAt - b.takenAt;
+function getErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }
 
 function isExpectedInstagramFetchMiss(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  const lower = message.toLowerCase();
+  const lower = getErrorMessage(error).toLowerCase();
   return (
     lower.includes("link not found") ||
     lower.includes("download link not found") ||
@@ -73,10 +84,10 @@ function isExpectedInstagramFetchMiss(error: unknown): boolean {
 /**
  * Maps a Firestore document to a SocialNetwork object.
  */
-function mapDocToSocialNetwork(doc: any): SocialNetwork {
+function mapDocToSocialNetwork(doc: QueryDocumentSnapshot): SocialNetwork {
   return {
     _docId: doc.id,
-    ...doc.data()
+    ...doc.data(),
   } as SocialNetwork;
 }
 
@@ -119,14 +130,11 @@ async function getOrCreateAutoPostBaseline(
       return { postKeys: new Set(storedPostKeys.map(String)), created: false };
     }
 
-    const baselineKeys = fetchedPosts
-      .filter((post) => post.takenAt * 1000 < enabledAtTime - AUTOPOST_ENABLE_BOUNDARY_GRACE_MS)
-      .map((post) => post.postKey)
-      .filter(Boolean);
+    const baselineKeys = computeBaselinePostKeys(fetchedPosts, enabledAtTime);
 
     await docRef.set({
       enabledAt: enabledAtTime,
-      postKeys: Array.from(new Set(baselineKeys)).slice(0, 100),
+      postKeys: baselineKeys.slice(0, 100),
       createdAt: Date.now(),
       updatedAt: Date.now(),
     });
@@ -134,12 +142,66 @@ async function getOrCreateAutoPostBaseline(
     return { postKeys: new Set(baselineKeys), created: true };
   } catch (e) {
     console.error(`Failed to read/write auto-post baseline for ${email}:`, e);
-    const fallbackKeys = fetchedPosts
-      .filter((post) => post.takenAt * 1000 < enabledAtTime - AUTOPOST_ENABLE_BOUNDARY_GRACE_MS)
-      .map((post) => post.postKey)
-      .filter(Boolean);
+    const fallbackKeys = computeBaselinePostKeys(fetchedPosts, enabledAtTime);
     return { postKeys: new Set(fallbackKeys), created: false };
   }
+}
+
+async function claimPublicationLocks(candidates: AutopostCandidate[]) {
+  return firestore.runTransaction(async (tx) => {
+    const claimed: AutopostCandidate[] = [];
+    const skippedDuplicates: Array<{
+      accountId: string;
+      networkName: string;
+      status: string;
+    }> = [];
+
+    const snapshots = await Promise.all(
+      candidates.map((candidate) => tx.get(candidate.lockRef))
+    );
+
+    snapshots.forEach((snapshot, index) => {
+      const candidate = candidates[index];
+      const data = snapshot.exists ? snapshot.data() : null;
+      const status = typeof data?.status === "string" ? data.status : "";
+
+      if (status === "pending" || status === "published") {
+        skippedDuplicates.push({
+          accountId: candidate.accountId,
+          networkName: candidate.net.name || candidate.accountId,
+          status,
+        });
+        return;
+      }
+
+      tx.set(candidate.lockRef, {
+        accountId: candidate.accountId,
+        networkName: candidate.net.name || "",
+        status: "pending",
+        source: "autopost",
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      claimed.push(candidate);
+    });
+
+    return { claimed, skippedDuplicates };
+  });
+}
+
+async function markPublicationLock(
+  lockRef: DocumentReference,
+  status: "published" | "failed",
+  extra: Record<string, unknown> = {}
+) {
+  await lockRef.set(
+    {
+      status,
+      updatedAt: FieldValue.serverTimestamp(),
+      ...extra,
+    },
+    { merge: true }
+  );
 }
 
 export async function GET(req: Request) {
@@ -158,14 +220,14 @@ export async function GET(req: Request) {
     const allSettingsSnapshot = await firestore.collectionGroup("settings").get();
     const settingsByEmail: Record<string, Record<string, string>> = {};
 
-    allSettingsSnapshot.docs.forEach(doc => {
+    allSettingsSnapshot.docs.forEach((doc) => {
       // The path is users/{email}/settings/{settingId}
       // doc.ref.parent is the 'settings' collection
       // doc.ref.parent.parent is the user document
       const userDocRef = doc.ref.parent.parent;
       if (userDocRef && userDocRef.parent.id === "users") {
         const email = userDocRef.id;
-        if (email && email.includes('@')) {
+        if (email && email.includes("@")) {
           if (!settingsByEmail[email]) {
             settingsByEmail[email] = {};
           }
@@ -176,6 +238,9 @@ export async function GET(req: Request) {
 
     let totalProcessed = 0;
     let totalPublished = 0;
+    let publishedAccountsCount = 0;
+    let failedAccountsCount = 0;
+    let skippedDuplicatesCount = 0;
     const processedEmails = new Set<string>();
 
     for (const userDoc of usersSnapshot.docs) {
@@ -184,7 +249,7 @@ export async function GET(req: Request) {
       // email from the user document data and use it to look up everything.
       const userData = userDoc.data();
       const email = userData?.email || userDoc.id;
-      if (!email || !email.includes('@')) {
+      if (!email || !email.includes("@")) {
         continue; // Skip documents that aren't real user records
       }
       if (processedEmails.has(email)) continue; // Avoid processing same user twice
@@ -213,7 +278,13 @@ export async function GET(req: Request) {
       const openAiModel = settings["OPENAI_MODEL"] || DEFAULT_OPENAI_MODEL;
       const mainPrompt = settings["MAIN_PROMPT"] || "";
 
-      if (!instagramUrl || (!apifyToken && !rapidApiKey) || !postMyPostToken || !ppmProjectId || !openAiKey) {
+      if (
+        !instagramUrl ||
+        (!apifyToken && !rapidApiKey) ||
+        !postMyPostToken ||
+        !ppmProjectId ||
+        !openAiKey
+      ) {
         console.warn(`User ${email} is missing required API keys for auto-posting.`);
         continue;
       }
@@ -232,8 +303,8 @@ export async function GET(req: Request) {
           fetchedPosts = rapidRes.posts;
           fetchedQuota = rapidRes.quota;
         }
-      } catch (err: any) {
-        const message = err instanceof Error ? err.message : String(err);
+      } catch (err: unknown) {
+        const message = getErrorMessage(err);
         if (isExpectedInstagramFetchMiss(err)) {
           console.log(`Auto-post Instagram fetch skipped for ${email}: ${message}`);
         } else {
@@ -246,7 +317,10 @@ export async function GET(req: Request) {
       if (fetchedQuota) {
         try {
           const lastUpdated = Date.now();
-          const resetEpochMs = fetchedQuota.resetSeconds > 0 ? (lastUpdated + fetchedQuota.resetSeconds * 1000) : 0;
+          const resetEpochMs =
+            fetchedQuota.resetSeconds > 0
+              ? lastUpdated + fetchedQuota.resetSeconds * 1000
+              : 0;
           await firestore
             .collection("users")
             .doc(email)
@@ -257,11 +331,18 @@ export async function GET(req: Request) {
               remaining: fetchedQuota.remaining,
               resetEpochMs,
               lastUpdated,
-              resetSeconds: fetchedQuota.resetSeconds
+              resetSeconds: fetchedQuota.resetSeconds,
             });
         } catch (e) {
           console.error(`Failed to cache quota for ${email}:`, e);
         }
+      }
+
+      if (fetchedPosts.length === 0) {
+        console.log(
+          `Auto-post Instagram fetch returned empty post list for ${email}; skipping baseline and tracker updates.`
+        );
+        continue;
       }
 
       // Filter eligible posts
@@ -279,61 +360,82 @@ export async function GET(req: Request) {
           const reason = newestKeys.some((k) => trackers.includes(k))
             ? "newest_tracked"
             : newestTimeMs < enabledAtTime
-              ? (newestKeys.some((k) => baseline.postKeys.has(k)) ? "newest_before_enable_baseline" : "newest_before_enable_outside_rules")
+              ? newestKeys.some((k) => baseline.postKeys.has(k))
+                ? "newest_before_enable_baseline"
+                : "newest_before_enable_outside_rules"
               : "no_untracked_posts";
           console.log(
             `No eligible auto-posts for ${email}: fetched=${fetchedPosts.length}, ` +
-            `newest=${newest.postKey}/${new Date(newestTimeMs).toISOString()}, ` +
-            `enabledAt=${new Date(enabledAtTime).toISOString()}, tracker=${trackers.length}, ` +
-            `baseline=${baseline.postKeys.size}${baseline.created ? " created" : ""}, reason=${reason}`
+              `newest=${newest.postKey}/${new Date(newestTimeMs).toISOString()}, ` +
+              `enabledAt=${new Date(enabledAtTime).toISOString()}, tracker=${trackers.length}, ` +
+              `baseline=${baseline.postKeys.size}${baseline.created ? " created" : ""}, reason=${reason}`
           );
         }
         continue;
       }
 
-      // We should post them from oldest to newest (to preserve chronological order if multiple are missed)
+      // Post from oldest to newest (deterministic tie-break by shortcode)
       eligiblePosts.sort(comparePostsByTakenAt);
 
       // Get user's social networks (also stored under users/{email})
-      const networksSnapshot = await firestore.collection("users").doc(email).collection("socialNetworks").get();
+      const networksSnapshot = await firestore
+        .collection("users")
+        .doc(email)
+        .collection("socialNetworks")
+        .get();
       const userNetworks = networksSnapshot.docs.map(mapDocToSocialNetwork);
 
-      let activeNetworks = userNetworks.filter(n => n.enabled && n.prompt && n.name.toLowerCase() !== "instagram");
+      let activeNetworks = userNetworks.filter(
+        (n) => n.enabled && n.prompt && n.name.toLowerCase() !== "instagram"
+      );
       if (activeNetworks.length === 0) continue;
 
       try {
         const pmpAccounts = await getPostMyPostAccounts(postMyPostToken, ppmProjectId);
-        const pmpAccountsById = new Map(pmpAccounts.map((account) => [String(account.id), account]));
+        const pmpAccountsById = new Map(
+          pmpAccounts.map((account) => [String(account.id), account])
+        );
         const validAccountIds = new Set(pmpAccountsById.keys());
         const beforeCount = activeNetworks.length;
-        activeNetworks = activeNetworks.map((network) => {
-          const accountId = network.accountId === undefined || network.accountId === null
-            ? ""
-            : String(network.accountId).trim();
-          const account = accountId ? pmpAccountsById.get(accountId) : null;
-          if (account) {
-            return {
-              ...network,
-              pmpChannelId: account.channel_id ?? account.chanel_id,
-            };
-          }
-          return network;
-        }).filter((network) => {
-          const accountId = network.accountId === undefined || network.accountId === null
-            ? ""
-            : String(network.accountId).trim();
-          if (!accountId || validAccountIds.has(accountId)) return true;
+        activeNetworks = activeNetworks
+          .map((network) => {
+            const accountId =
+              network.accountId === undefined || network.accountId === null
+                ? ""
+                : String(network.accountId).trim();
+            const account = accountId ? pmpAccountsById.get(accountId) : null;
+            if (account) {
+              return {
+                ...network,
+                pmpChannelId: account.channel_id ?? account.chanel_id,
+              };
+            }
+            return network;
+          })
+          .filter((network) => {
+            const accountId =
+              network.accountId === undefined || network.accountId === null
+                ? ""
+                : String(network.accountId).trim();
+            if (!accountId || validAccountIds.has(accountId)) return true;
 
-          console.log(`Skipping unavailable PMP account ${accountId} (${network.name}) for ${email}`);
-          return false;
-        });
+            console.log(
+              `Skipping unavailable PMP account ${accountId} (${network.name}) for ${email}`
+            );
+            return false;
+          });
 
         if (beforeCount > 0 && activeNetworks.length === 0) {
-          console.warn(`All active PMP accounts are unavailable for ${email}; skipping auto-post.`);
+          console.warn(
+            `All active PMP accounts are unavailable for ${email}; skipping auto-post.`
+          );
           continue;
         }
-      } catch (accountErr: any) {
-        console.error(`Failed to validate PMP accounts for ${email}:`, accountErr.message);
+      } catch (accountErr: unknown) {
+        console.error(
+          `Failed to validate PMP accounts for ${email}:`,
+          getErrorMessage(accountErr)
+        );
       }
 
       for (const post of eligiblePosts) {
@@ -354,245 +456,360 @@ export async function GET(req: Request) {
             });
             mediaUrls = preparedMedia.mediaUrls;
           } catch (mediaErr: unknown) {
-            const message = mediaErr instanceof Error ? mediaErr.message : String(mediaErr);
-            console.error(`Skipping auto-post ${post.postKey} for ${email}: ${message}`);
-            continue;
-          }
-        
-        // --- 1. Adapt text for each active network --- //
-        const adaptedNetworks = [];
-        for (const net of activeNetworks) {
-          try {
-            const adapted = await adaptText(post.caption, net.prompt, mainPrompt, openAiModel, openAiKey);
-            const limited = await ensurePublicationTextLimits({
-              network: {
-                name: net.name,
-                platform: net.platform,
-                pmpChannelId: net.pmpChannelId,
-              },
-              title: adapted.title,
-              content: adapted.text,
-              openAiKey,
-              model: openAiModel,
-              logContext: `${email} ${net.name || net.accountId} after adaptation`,
-            });
-            adaptedNetworks.push({
-              ...net,
-              adaptedTitle: limited.title,
-              adaptedText: limited.content,
-              textLimitAdjusted: limited.shortened,
-              textLimitPlatform: limited.platformLabel || limited.platform || "",
-            });
-          } catch (e: any) {
-            console.error(`Error adapting text for ${net.name} (${email}):`, e.message);
-          }
-        }
-
-        if (adaptedNetworks.length === 0) continue;
-        totalPublished++;
-
-        // --- 2. Publish to PostMyPost logic (similar to route.ts) --- //
-        const hasVideo = mediaUrls.some((u: string) => /\.(mp4|mov|avi|webm)(?:\?|$)/i.test(u));
-        const hasImage = mediaUrls.some((u: string) => !/\.(mp4|mov|avi|webm)(?:\?|$)/i.test(u));
-        const isSingleVideo = mediaUrls.length === 1 && hasVideo;
-        const isMixed = hasVideo && hasImage;
-
-        let fileIdsOriginal: PostMyPostFileId[] | null = null;
-        let fileIdsSlideshow: PostMyPostFileId[] | null = null;
-        const accountIds: string[] = [];
-        const details: any[] = [];
-
-        for (const net of adaptedNetworks) {
-          const pubSettings = net.publishingSettings || {};
-          const platform = (net.platform || net.name || '').toLowerCase();
-          const isTikTok = platform.includes('tiktok');
-
-          const isSingleImage = !hasVideo && mediaUrls.length === 1;
-          const isPhotoCarousel = !hasVideo && mediaUrls.length > 1;
-
-          let filters = pubSettings.contentFilter || 'none';
-          if (!Array.isArray(filters)) {
-            if (filters === 'only_reels') filters = ['single_video'];
-            else if (filters === 'exclude_reels') filters = ['single_image', 'carousel', 'mixed_carousel'];
-            else filters = ['single_image', 'single_video', 'carousel', 'mixed_carousel'];
-          }
-
-          if (isSingleVideo && !filters.includes('single_video')) continue;
-          if (isSingleImage && !filters.includes('single_image')) continue;
-          if (isPhotoCarousel && !filters.includes('carousel')) continue;
-          if (isMixed && !filters.includes('mixed_carousel')) continue;
-
-          let useSlideshow = false;
-          let mode = pubSettings.slideshowMode || 'auto';
-
-          const isAuto = !Array.isArray(mode) && mode !== 'never' && mode !== 'always';
-
-          if (isAuto) {
-            if (['reddit', 'tiktok', 'reels', 'youtube'].some(p => platform.includes(p))) {
-              if (mediaUrls.length > 1) useSlideshow = true;
-            } else if (['linkedin', 'pinterest'].some(p => platform.includes(p))) {
-              if (isMixed && mediaUrls.length > 1) useSlideshow = true;
-            }
-          } else {
-            if (!Array.isArray(mode)) {
-              if (mode === 'always') mode = ['mixed_carousel', 'photo_carousel', 'single_image'];
-              else mode = []; // never
-            }
-
-            if (isMixed && mode.includes('mixed_carousel')) useSlideshow = true;
-            if (isPhotoCarousel && mode.includes('photo_carousel')) useSlideshow = true;
-            if (isSingleImage && mode.includes('single_image')) useSlideshow = true;
-          }
-
-          // TikTok must receive exactly one video. Never send image/carousel file_ids to it.
-          if (isTikTok && !isSingleVideo) {
-            useSlideshow = true;
-          }
-
-          let currentFileIds: PostMyPostFileId[] = [];
-          if (useSlideshow) {
-             if (!fileIdsSlideshow) {
-                let slideshowFile: SlideshowFile | null = null;
-               try {
-                  slideshowFile = await createSlideshowFile(mediaUrls, preparedMedia?.localFilesByIndex);
-                  const fileId = await uploadFileToPostMyPost(slideshowFile.filePath, postMyPostToken, ppmProjectId, slideshowFile.fileName);
-                  fileIdsSlideshow = [fileId];
-                } catch (slideErr: unknown) {
-                  const message = slideErr instanceof Error ? slideErr.message : String(slideErr);
-                  console.error(`Slideshow creation failed for ${net.name} (${email}):`, message);
-                  continue;
-                } finally {
-                  await slideshowFile?.cleanup();
-                }
-            }
-            if (fileIdsSlideshow) currentFileIds = fileIdsSlideshow;
-            else if (!currentFileIds.length) {
-              console.error(`Slideshow file IDs are missing for ${net.name} (${email}); skipping network.`);
-              continue;
-            }
-          } else {
-             if (!fileIdsOriginal) {
-                fileIdsOriginal = await uploadMediaUrlsToPostMyPost(mediaUrls, postMyPostToken, ppmProjectId, preparedMedia?.localFilesByIndex);
-             }
-             currentFileIds = fileIdsOriginal;
-          }
-
-          if (isTikTok && currentFileIds.length !== 1) {
             console.error(
-              `Skipping TikTok ${net.name || net.accountId || 'account'} (${email}): expected exactly one video file, got ${currentFileIds.length}.`
+              `Skipping auto-post ${post.postKey} for ${email}: ${getErrorMessage(mediaErr)}`
             );
             continue;
           }
 
-          const accountId = net.accountId;
-          if (!accountId) continue;
+          const media = classifyPostMedia(mediaUrls);
+          const postIdentity = normalizeAutopostIdentity({
+            postKey: post.postKey,
+            postUrl: post.postUrl,
+            mediaUrls,
+          });
 
-          accountIds.push(accountId);
-          const pubType = Number(pubSettings.publicationType || 1);
-          const limitedText = await ensurePublicationTextLimits({
-            network: {
+          const candidates: AutopostCandidate[] = [];
+          const seenAccountIds = new Set<string>();
+          let accountNetworksCount = 0;
+
+          for (const net of activeNetworks) {
+            const rawAccountId = net.accountId as string | number | undefined | null;
+            const accountId =
+              rawAccountId === undefined || rawAccountId === null
+                ? ""
+                : String(rawAccountId).trim();
+            if (!accountId) continue;
+
+            if (seenAccountIds.has(accountId)) continue;
+            seenAccountIds.add(accountId);
+            accountNetworksCount++;
+
+            const pubSettings = net.publishingSettings || {};
+            if (!matchesContentFilter(media, pubSettings.contentFilter)) {
+              continue;
+            }
+
+            const accountIdValue =
+              rawAccountId === undefined || rawAccountId === null ? accountId : rawAccountId;
+            const lockId = buildPublicationLockId(email, ppmProjectId, accountId, postIdentity);
+            const lockRef = firestore
+              .collection("users")
+              .doc(email)
+              .collection("publicationLocks")
+              .doc(lockId);
+
+            candidates.push({
+              net,
+              accountId,
+              accountIdValue,
+              lockId,
+              lockRef,
+            });
+          }
+
+          if (candidates.length === 0) {
+            if (accountNetworksCount > 0) {
+              await addPostToTracker(email, post.postKey);
+              console.log(
+                `All active networks filtered out ${post.postKey} for ${email}. Tracker updated.`
+              );
+            }
+            continue;
+          }
+
+          let claimed: AutopostCandidate[] = [];
+          let skippedDuplicates: Array<{
+            accountId: string;
+            networkName: string;
+            status: string;
+          }> = [];
+          try {
+            const lockResult = await claimPublicationLocks(candidates);
+            claimed = lockResult.claimed;
+            skippedDuplicates = lockResult.skippedDuplicates;
+          } catch (lockErr: unknown) {
+            console.error(
+              `Failed to claim publication locks for ${post.postKey} (${email}):`,
+              getErrorMessage(lockErr)
+            );
+            continue;
+          }
+
+          skippedDuplicatesCount += skippedDuplicates.length;
+          const pendingDuplicateCount = skippedDuplicates.filter(
+            (item) => item.status === "pending"
+          ).length;
+
+          if (claimed.length === 0) {
+            if (pendingDuplicateCount === 0) {
+              await addPostToTracker(email, post.postKey);
+              console.log(
+                `All eligible accounts already published ${post.postKey} for ${email}. Tracker updated.`
+              );
+            } else {
+              console.log(
+                `Skipping ${post.postKey} for ${email}: ${pendingDuplicateCount} account lock(s) currently pending.`
+              );
+            }
+            continue;
+          }
+
+          let fileIdsOriginal: PostMyPostFileId[] | null = null;
+          let fileIdsSlideshow: PostMyPostFileId[] | null = null;
+          let postSucceededCount = 0;
+          let postFailedCount = 0;
+          const networkUiUpdates: NetworkUiUpdate[] = [];
+
+          for (const candidate of claimed) {
+            const net = candidate.net;
+            const pubSettings = net.publishingSettings || {};
+            const networkIdentity = {
               name: net.name,
               platform: net.platform,
               pmpChannelId: net.pmpChannelId,
-            },
-            title: net.adaptedTitle || "",
-            content: net.adaptedText || post.caption || "",
-            openAiKey,
-            model: openAiModel,
-            logContext: `${email} ${net.name || accountId}`,
-          });
-          net.adaptedTitle = limitedText.title;
-          net.adaptedText = limitedText.content;
-          net.textLimitAdjusted = Boolean(net.textLimitAdjusted || limitedText.shortened);
-          net.textLimitPlatform = limitedText.platformLabel || limitedText.platform || net.textLimitPlatform || "";
-          
-          const detail: any = {
-            account_id: accountId,
-            publication_type: pubType,
-            content: limitedText.content,
-            file_ids: currentFileIds
-          };
+            };
 
-          if (limitedText.title) detail.title = limitedText.title;
-          const effectivePinLink = pubSettings.pinterestLink || settings["PINTEREST_LINK"] || '';
-          if (effectivePinLink && (net.platform || net.name).toLowerCase().includes('pinterest')) {
-            detail.link = effectivePinLink;
-          }
-          if (isTikTok) {
-            detail.tiktok_privacy_status = pubSettings.tiktokPrivacyStatus ?? 1;
-            detail.tiktok_comment = pubSettings.tiktokComment ?? true;
-            detail.tiktok_duet = pubSettings.tiktokDuet ?? true;
-            detail.tiktok_stitch = pubSettings.tiktokStitch ?? true;
-          }
+            let adaptedTitle = "";
+            let adaptedText = "";
+            let textLimitAdjusted = false;
+            let textLimitPlatform = "";
+            let hasAdaptedContent = false;
 
-          details.push(detail);
-        }
+            try {
+              const adapted = await adaptText(
+                post.caption,
+                net.prompt,
+                mainPrompt,
+                openAiModel,
+                openAiKey
+              );
+              const limited = await ensurePublicationTextLimits({
+                network: networkIdentity,
+                title: adapted.title,
+                content: adapted.text || post.caption || "",
+                openAiKey,
+                model: openAiModel,
+                logContext: `${email} ${net.name || candidate.accountId}`,
+              });
 
-        if (details.length === 0) continue;
+              adaptedTitle = limited.title || "";
+              adaptedText = limited.content || "";
+              textLimitAdjusted = Boolean(limited.shortened);
+              textLimitPlatform = limited.platformLabel || limited.platform || "";
+              hasAdaptedContent = true;
 
-        // Post to PostMyPost
-        const payload: any = {
-          project_id: ppmProjectId,
-          account_ids: accountIds,
-          publication_status: 5,
-          post_at: new Date().toISOString(),
-          details: details
-        };
+              const isTikTok = isTikTokNetwork(networkIdentity);
+              const useSlideshow = shouldUseSlideshow(
+                media,
+                pubSettings.slideshowMode,
+                networkIdentity
+              );
 
-        try {
-          await createPublication(payload, postMyPostToken);
-          // Mark as posted permanently
-          await addPostToTracker(email, post.postKey);
-          console.log(`Successfully auto-posted ${post.postKey} to PMP. Tracker updated.`);
+              let currentFileIds: PostMyPostFileId[] = [];
+              if (useSlideshow) {
+                if (!fileIdsSlideshow) {
+                  let slideshowFile: SlideshowFile | null = null;
+                  try {
+                    slideshowFile = await createSlideshowFile(
+                      mediaUrls,
+                      preparedMedia?.localFilesByIndex
+                    );
+                    const fileId = await uploadFileToPostMyPost(
+                      slideshowFile.filePath,
+                      postMyPostToken,
+                      ppmProjectId,
+                      slideshowFile.fileName
+                    );
+                    fileIdsSlideshow = [fileId];
+                  } finally {
+                    await slideshowFile?.cleanup();
+                  }
+                }
+                currentFileIds = fileIdsSlideshow;
+              } else {
+                if (!fileIdsOriginal) {
+                  fileIdsOriginal = await uploadMediaUrlsToPostMyPost(
+                    mediaUrls,
+                    postMyPostToken,
+                    ppmProjectId,
+                    preparedMedia?.localFilesByIndex
+                  );
+                }
+                currentFileIds = fileIdsOriginal;
+              }
 
-          // Update UI state so the user can see what was auto-posted
-          try {
-            // Update lastPost
-            await firestore
-              .collection("users")
-              .doc(email)
-              .collection("cache")
-              .doc("lastPost")
-              .set(post);
+              if (isTikTok && currentFileIds.length !== 1) {
+                throw new Error(
+                  `TikTok publication requires exactly one video file, got ${currentFileIds.length}.`
+                );
+              }
 
-            // Update social networks with the adapted text
-            const batch = firestore.batch();
-            for (const net of adaptedNetworks) {
+              const pubType = Number(pubSettings.publicationType || 1);
+              const detail: Record<string, unknown> = {
+                account_id: candidate.accountIdValue,
+                publication_type: pubType,
+                content: adaptedText,
+                file_ids: currentFileIds,
+              };
+
+              if (adaptedTitle) detail.title = adaptedTitle;
+
+              const effectivePinLink =
+                pubSettings.pinterestLink || settings["PINTEREST_LINK"] || "";
+              if (effectivePinLink && isPinterestNetwork(networkIdentity)) {
+                detail.link = effectivePinLink;
+              }
+
+              if (isTikTok) {
+                detail.tiktok_privacy_status = pubSettings.tiktokPrivacyStatus ?? 1;
+                detail.tiktok_comment = pubSettings.tiktokComment ?? true;
+                detail.tiktok_duet = pubSettings.tiktokDuet ?? true;
+                detail.tiktok_stitch = pubSettings.tiktokStitch ?? true;
+              }
+
+              const payload: Record<string, unknown> = {
+                project_id: ppmProjectId,
+                account_ids: [candidate.accountIdValue],
+                publication_status: 5,
+                post_at: new Date().toISOString(),
+                details: [detail],
+              };
+
+              const pubRes = await createPublication(payload, postMyPostToken);
+
+              try {
+                await markPublicationLock(candidate.lockRef, "published", {
+                  postIdentity,
+                  postKey: post.postKey || "",
+                  postUrl: post.postUrl || "",
+                  publicationId: pubRes?.id || pubRes?.data?.id || "",
+                });
+              } catch (lockErr: unknown) {
+                console.error(
+                  `Published ${post.postKey} to ${candidate.accountId} (${email}), but failed to update lock:`,
+                  getErrorMessage(lockErr)
+                );
+              }
+
+              postSucceededCount++;
+              publishedAccountsCount++;
+
               if (net._docId) {
-                const netRef = firestore
-                  .collection("users")
-                  .doc(email)
-                  .collection("socialNetworks")
-                  .doc(net._docId);
-                batch.update(netRef, {
-                  adaptedText: net.adaptedText || "",
-                  adaptedTitle: net.adaptedTitle || "",
-                  textLimitAdjusted: Boolean(net.textLimitAdjusted),
-                  textLimitPlatform: net.textLimitPlatform || "",
+                networkUiUpdates.push({
+                  docId: net._docId,
+                  data: {
+                    adaptedText,
+                    adaptedTitle,
+                    textLimitAdjusted,
+                    textLimitPlatform,
+                    status: "success",
+                    errorMsg: "",
+                  },
+                });
+              }
+            } catch (netErr: unknown) {
+              const message = getErrorMessage(netErr);
+              console.error(
+                `Failed auto-post ${post.postKey} for ${net.name || candidate.accountId} (${email}):`,
+                message
+              );
+
+              await markPublicationLock(candidate.lockRef, "failed", {
+                postIdentity,
+                postKey: post.postKey || "",
+                postUrl: post.postUrl || "",
+                failureReason: message,
+              }).catch((lockErr: unknown) => {
+                console.error(
+                  `Failed to mark lock failed for ${candidate.accountId} (${email}):`,
+                  getErrorMessage(lockErr)
+                );
+              });
+
+              postFailedCount++;
+              failedAccountsCount++;
+
+              if (net._docId) {
+                const errorUpdate: NetworkUiUpdate["data"] = {
+                  status: "error",
+                  errorMsg: message,
+                };
+                if (hasAdaptedContent) {
+                  errorUpdate.adaptedText = adaptedText;
+                  errorUpdate.adaptedTitle = adaptedTitle;
+                  errorUpdate.textLimitAdjusted = textLimitAdjusted;
+                  errorUpdate.textLimitPlatform = textLimitPlatform;
+                }
+                networkUiUpdates.push({
+                  docId: net._docId,
+                  data: errorUpdate,
                 });
               }
             }
-            await batch.commit();
-            console.log(`Successfully updated UI state for auto-posted post ${post.postKey}`);
-          } catch (uiErr: any) {
-            console.error(`Failed to update UI state for ${post.postKey}:`, uiErr.message);
           }
-        } catch (err: any) {
-             const detailSummary = details.map((detail: any) => `${detail.account_id}:${detail.publication_type}`).join(",");
-             console.error(`Failed to publish ${post.postKey} to PMP (details ${detailSummary}):`, err.message);
-        }
+
+          if (postSucceededCount > 0) {
+            totalPublished++;
+          }
+
+          if (postFailedCount === 0 && pendingDuplicateCount === 0) {
+            await addPostToTracker(email, post.postKey);
+            console.log(
+              `Successfully auto-posted ${post.postKey} to ${postSucceededCount} account(s) for ${email}. Tracker updated.`
+            );
+          } else {
+            console.warn(
+              `Post ${post.postKey} for ${email} was not added to tracker ` +
+                `(succeeded=${postSucceededCount}, failed=${postFailedCount}, pendingDuplicates=${pendingDuplicateCount}).`
+            );
+          }
+
+          // Update UI state so the dashboard reflects both successes and failures
+          if (postSucceededCount > 0 || networkUiUpdates.length > 0) {
+            try {
+              await firestore
+                .collection("users")
+                .doc(email)
+                .collection("cache")
+                .doc("lastPost")
+                .set(post);
+
+              if (networkUiUpdates.length > 0) {
+                const batch = firestore.batch();
+                for (const update of networkUiUpdates) {
+                  const netRef = firestore
+                    .collection("users")
+                    .doc(email)
+                    .collection("socialNetworks")
+                    .doc(update.docId);
+                  batch.update(netRef, update.data);
+                }
+                await batch.commit();
+              }
+              console.log(`Updated UI state for auto-posted post ${post.postKey}`);
+            } catch (uiErr: unknown) {
+              console.error(
+                `Failed to update UI state for ${post.postKey}:`,
+                getErrorMessage(uiErr)
+              );
+            }
+          }
         } finally {
           await preparedMedia?.cleanup();
         }
       }
     }
 
-    return NextResponse.json({ 
-      status: "success", 
-      message: `Processed ${totalProcessed} users. Published ${totalPublished} posts.` 
+    return NextResponse.json({
+      status: "success",
+      message: `Processed ${totalProcessed} users. Published ${totalPublished} posts.`,
+      publishedPosts: totalPublished,
+      publishedAccounts: publishedAccountsCount,
+      failedAccounts: failedAccountsCount,
+      skippedDuplicates: skippedDuplicatesCount,
     });
-
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Cron Auto-Post Root Error:", error);
     return new NextResponse("Internal Server Error", { status: 500 });
   }

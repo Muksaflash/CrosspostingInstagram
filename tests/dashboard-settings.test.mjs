@@ -26,6 +26,7 @@ const models = load('src/lib/openaiModels.ts');
 const { translations } = load('src/i18n/translations.ts');
 const modelSelector = load('src/components/OpenAiModelSelect.tsx', { '@/lib/openaiModels': models }).default;
 const prompts = load('src/lib/prompts.ts');
+const platformTextLimits = load('src/lib/platformTextLimits.ts');
 const savedModel = 'gpt-5.4-thinking';
 const selectedModel = 'gpt-6-luna';
 const post = { caption: 'Fixture caption' };
@@ -53,16 +54,24 @@ function findNodes(node, predicate) {
   return [...(predicate(node) ? [node] : []), ...findNodes(node.props.children, predicate)];
 }
 
-function harness(language = 'en', { deferWrites = false } = {}) {
+function textOf(node) {
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(textOf).join('');
+  if (node?.props?.children !== undefined) return textOf(node.props.children);
+  return '';
+}
+
+function harness(language = 'en', { deferWrites = false, initialNetworks } = {}) {
   const state = [];
   const memo = [];
   const effects = [];
   const reads = [];
   const adaptations = [];
   const saves = [];
+  const networkSaves = [];
   const writes = [];
   const words = translations[language].dashboard;
-  const networks = ['VK', 'Telegram'].map(name => ({ name, enabled: true, prompt: `Prompt for ${name}` }));
+  const networks = initialNetworks ?? ['VK', 'Telegram'].map(name => ({ name, enabled: true, prompt: `Prompt for ${name}` }));
   let cursor;
   let pendingEffects;
   const react = {
@@ -93,6 +102,7 @@ function harness(language = 'en', { deferWrites = false } = {}) {
     'react-datepicker/dist/react-datepicker.css': {}, 'date-fns/locale/ru': {}, 'date-fns/locale/en-US': {},
     '@/components/InstagramProbe': placeholder, '@/components/OpenAiModelSelect': modelSelector,
     '@/i18n/translations': { translations }, '@/lib/openaiModels': models, '@/lib/prompts': prompts,
+    '@/lib/platformTextLimits': platformTextLimits,
     '@/components/LanguageProvider': { useLanguage: () => ({ language,
       t: (section, path) => path.split('.').reduce((object, key) => object?.[key], translations[language][section]) || path,
     }) },
@@ -100,7 +110,7 @@ function harness(language = 'en', { deferWrites = false } = {}) {
       const read = deferred(); reads.push(read); return read.promise;
     }, getQuotas: async () => null, adaptPostText: async (...args) => {
       adaptations.push(args); return { title: 'Fixture title', text: 'Adapted text' };
-    }, saveSocialNetwork: async () => {}, saveUserSetting: async (...args) => {
+    }, saveSocialNetwork: async (...args) => { networkSaves.push(args); }, saveUserSetting: async (...args) => {
       saves.push(args);
       if (deferWrites) {
         const write = deferred(); writes.push(write); await write.promise;
@@ -141,7 +151,7 @@ function harness(language = 'en', { deferWrites = false } = {}) {
     assert.deepEqual(unexpected, []);
   };
   return { render, flushEffects: () => pendingEffects.forEach(effect => effect()), reads,
-    words, buttons, assertLocked, adaptBoth, saves, writes };
+    words, buttons, assertLocked, adaptBoth, saves, networkSaves, writes };
 }
 
 test('both Dashboard adaptation actions wait for delayed gpt-5.4-thinking settings', async () => {
@@ -377,4 +387,179 @@ test('legacy Cloudinary settings are never returned or rewritten, and Instagram 
   settings.APIFY_TOKEN = 'fixture';
   assert.deepEqual(await actions.getQuotas(), { instagram: null, instagramRefreshDate: null });
   assert.equal(quotaReads, 1);
+});
+
+function openAdvancedSettings(app, idx = 0) {
+  const tree = app.render();
+  const gearButtons = findNodes(tree, node => node.type === 'button' && node.props.title === app.words.networkCard.settings);
+  assert.ok(gearButtons[idx], `Missing settings button at index ${idx}`);
+  gearButtons[idx].props.onClick();
+  const expanded = app.render();
+  const [advBtn] = findNodes(expanded, node => node.type === 'button' && textOf(node).includes(app.words.networkCard.advancedSettings));
+  assert.ok(advBtn, 'Missing advanced settings menu item');
+  advBtn.props.onClick();
+  return app.render();
+}
+
+test('TikTok and Pinterest modal sections resolve via pmpChannelId or name when platform is null', () => {
+  const cases = [
+    { net: { name: 'Video Channel', platform: null, pmpChannelId: 9, enabled: true, prompt: 'p' }, expectTikTok: true, expectPinterest: false },
+    { net: { name: 'My TikTok', platform: null, enabled: true, prompt: 'p' }, expectTikTok: true, expectPinterest: false },
+    { net: { name: 'Boards', platform: null, pmpChannelId: 7, enabled: true, prompt: 'p' }, expectTikTok: false, expectPinterest: true },
+    { net: { name: 'Pinterest Main', platform: null, enabled: true, prompt: 'p' }, expectTikTok: false, expectPinterest: true },
+  ];
+
+  for (const { net, expectTikTok, expectPinterest } of cases) {
+    const app = harness('en', { initialNetworks: [net] });
+    const modal = openAdvancedSettings(app, 0);
+    const tiktokHeadings = findNodes(modal, node => node.type === 'h3' && textOf(node) === app.words.modals.tiktokOptions);
+    const pinterestLabels = findNodes(modal, node => node.type === 'label' && textOf(node) === app.words.modals.pinterestPinLink);
+    assert.equal(tiktokHeadings.length, expectTikTok ? 1 : 0, `Unexpected TikTok section state for ${net.name}`);
+    assert.equal(pinterestLabels.length, expectPinterest ? 1 : 0, `Unexpected Pinterest section state for ${net.name}`);
+  }
+});
+
+test('video_carousel checkboxes appear in contentFilter and slideshowMode with updated legacy migration', () => {
+  for (const language of ['ru', 'en']) {
+    const app = harness(language, {
+      initialNetworks: [{
+        name: 'VK Group',
+        platform: null,
+        pmpChannelId: 2,
+        enabled: true,
+        prompt: 'p',
+        publishingSettings: { contentFilter: 'exclude_reels', slideshowMode: 'always' },
+      }],
+    });
+    const modal = openAdvancedSettings(app, 0);
+    const filterLabel = findNodes(modal, node => node.type === 'label' && textOf(node).includes(app.words.modals.filterVideoCarousel))[0];
+    assert.ok(filterLabel, 'Missing video_carousel contentFilter checkbox');
+    const filterCheckbox = findNodes(filterLabel, node => node.type === 'input' && node.props.type === 'checkbox')[0];
+    assert.equal(filterCheckbox.props.checked, true);
+
+    const slideLabel = findNodes(modal, node => node.type === 'label' && textOf(node).includes(app.words.modals.slideshowVideoCarousel))[0];
+    assert.ok(slideLabel, 'Missing video_carousel slideshowMode checkbox');
+    const slideCheckbox = findNodes(slideLabel, node => node.type === 'input' && node.props.type === 'checkbox')[0];
+    assert.equal(slideCheckbox.props.checked, true);
+  }
+});
+
+test('publicationType is hidden for Telegram, Pinterest, and TikTok and shown with clear labels for VK and YouTube', () => {
+  for (const hiddenNet of [
+    { name: 'News Channel', platform: null, pmpChannelId: 6, enabled: true, prompt: 'p' },
+    { name: 'Boards', platform: null, pmpChannelId: 7, enabled: true, prompt: 'p' },
+    { name: 'Clips', platform: null, pmpChannelId: 9, enabled: true, prompt: 'p' },
+  ]) {
+    const app = harness('en', { initialNetworks: [hiddenNet] });
+    const modal = openAdvancedSettings(app, 0);
+    const pubTypeLabels = findNodes(modal, node => node.type === 'label' && textOf(node) === app.words.modals.pubType);
+    assert.equal(pubTypeLabels.length, 0, `Expected publicationType to be hidden for ${hiddenNet.name}`);
+  }
+
+  for (const language of ['ru', 'en']) {
+    const vkApp = harness(language, {
+      initialNetworks: [{ name: 'Club', platform: null, pmpChannelId: 2, enabled: true, prompt: 'p', publishingSettings: { publicationType: 4 } }],
+    });
+    const vkModal = openAdvancedSettings(vkApp, 0);
+    const vkLabels = findNodes(vkModal, node => node.type === 'label' && textOf(node) === vkApp.words.modals.pubType);
+    assert.equal(vkLabels.length, 1);
+    const vkOptions = findNodes(vkModal, node => node.type === 'option').map(textOf);
+    assert.ok(vkOptions.includes(vkApp.words.modals.pubTypeVkWall));
+    assert.ok(vkOptions.includes(vkApp.words.modals.pubTypeVkClips));
+    assert.ok(textOf(vkModal).includes(vkApp.words.networkCard.vkDestinationClips));
+
+    const ytApp = harness(language, {
+      initialNetworks: [{ name: 'Studio', platform: null, pmpChannelId: 16, enabled: true, prompt: 'p' }],
+    });
+    const ytModal = openAdvancedSettings(ytApp, 0);
+    const ytLabels = findNodes(ytModal, node => node.type === 'label' && textOf(node) === ytApp.words.modals.pubType);
+    assert.equal(ytLabels.length, 1);
+    const ytOptions = findNodes(ytModal, node => node.type === 'option').map(textOf);
+    assert.ok(ytOptions.includes(ytApp.words.modals.pubTypeYoutubeVideo));
+    assert.ok(ytOptions.includes(ytApp.words.modals.pubTypeYoutubeShorts));
+  }
+});
+
+test('VK card shows video destination caption before sending for publicationType 1 and 4', () => {
+  for (const language of ['ru', 'en']) {
+    const app = harness(language, {
+      initialNetworks: [
+        { name: 'Wall Group', platform: null, pmpChannelId: 2, enabled: true, prompt: 'p', publishingSettings: { publicationType: 1 } },
+        { name: 'Clips Group', platform: null, pmpChannelId: 2, enabled: true, prompt: 'p', publishingSettings: { publicationType: 4 } },
+      ],
+    });
+    const tree = app.render();
+    const allText = textOf(tree);
+    assert.ok(allText.includes(app.words.networkCard.vkDestinationWall));
+    assert.ok(allText.includes(app.words.networkCard.vkDestinationClips));
+
+    const tgOnly = harness(language, {
+      initialNetworks: [{ name: 'TG Channel', platform: null, pmpChannelId: 6, enabled: true, prompt: 'p' }],
+    });
+    const tgText = textOf(tgOnly.render());
+    assert.ok(!tgText.includes(tgOnly.words.networkCard.vkDestinationWall));
+    assert.ok(!tgText.includes(tgOnly.words.networkCard.vkDestinationClips));
+  }
+});
+
+test('handleAddNetwork saves pmpChannelId and normalized platform from channel_id and displays resolved platform', async t => {
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.equal(url, '/api/postmypost/accounts');
+    return {
+      ok: true,
+      json: async () => ({
+        data: [
+          { id: 'acc-vk', name: 'Club Page', channel_id: 2 },
+          { id: 'acc-tt', name: 'Clip Feed', chanel_id: '9' },
+        ],
+      }),
+    };
+  });
+
+  const app = harness('ru', { initialNetworks: [] });
+  const initialTree = app.render();
+  const [openAddBtn] = findNodes(initialTree, node => node.type === 'button' && textOf(node).includes(app.words.socialNetworks.addNetwork));
+  await openAddBtn.props.onClick();
+
+  const modalTree = app.render();
+  const modalText = textOf(modalTree);
+  assert.ok(modalText.includes('vk'), 'Modal should display resolved platform vk');
+  assert.ok(modalText.includes('tiktok'), 'Modal should display resolved platform tiktok');
+  assert.ok(!modalText.includes('undefined'), 'Modal must not render undefined');
+
+  const addBtns = app.buttons(modalTree, app.words.modals.add);
+  assert.equal(addBtns.length, 2);
+  addBtns[0].props.onClick();
+
+  assert.equal(app.networkSaves.length, 1);
+  assert.equal(app.networkSaves[0][0], 'acc-vk');
+  assert.equal(app.networkSaves[0][1].pmpChannelId, 2);
+  assert.equal(app.networkSaves[0][1].platform, 'vk');
+  assert.ok(!app.networkSaves[0][1].prompt.includes('undefined'));
+  assert.ok(app.networkSaves[0][1].prompt.includes('vk'));
+
+  await openAddBtn.props.onClick();
+  const modalTreeSecond = app.render();
+  app.buttons(modalTreeSecond, app.words.modals.add)[0].props.onClick();
+
+  assert.equal(app.networkSaves.length, 2);
+  assert.equal(app.networkSaves[1][0], 'acc-tt');
+  assert.equal(app.networkSaves[1][1].pmpChannelId, '9');
+  assert.equal(app.networkSaves[1][1].platform, 'tiktok');
+  assert.ok(!app.networkSaves[1][1].prompt.includes('undefined'));
+  assert.ok(app.networkSaves[1][1].prompt.includes('tiktok'));
+});
+
+test('handleSuggestPrompt resolves platform via pmpChannelId when platform is null', () => {
+  const app = harness('ru', {
+    initialNetworks: [{ name: 'Brand Club', platform: null, pmpChannelId: 2, enabled: true, prompt: '' }],
+  });
+  const tree = app.render();
+  const [gearBtn] = findNodes(tree, node => node.type === 'button' && node.props.title === app.words.networkCard.settings);
+  gearBtn.props.onClick();
+  const expanded = app.render();
+  const [suggestBtn] = findNodes(expanded, node => node.type === 'button' && textOf(node).includes(app.words.networkCard.suggestPrompt));
+  suggestBtn.props.onClick();
+  assert.equal(app.networkSaves.length, 1);
+  assert.equal(app.networkSaves[0][1].prompt, prompts.defaultPrompts.ru.vkontakte);
 });

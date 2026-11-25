@@ -10,7 +10,10 @@
     "test:openai-models": "node --test tests/openai-models.test.mjs",
     "test:dashboard-settings": "node --test tests/dashboard-settings.test.mjs",
     "test:apify": "node --test tests/apify.test.mjs",
-    "test:rapidapi-regression": "node --experimental-test-module-mocks --test tests/rapidapi-overuse.test.mjs"
+    "test:rapidapi-regression": "node --experimental-test-module-mocks --test tests/rapidapi-overuse.test.mjs",
+    "test:publishing-rules": "node --test tests/publishing-rules.test.mjs",
+    "test:text-limits": "node --test tests/text-limits.test.mjs",
+    "test:autopost": "node --test tests/autopost.test.mjs"
   },
   "dependencies": {
     "@auth/firebase-adapter": "2.11.3",

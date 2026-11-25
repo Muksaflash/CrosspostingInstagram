@@ -4,6 +4,13 @@ import { getUserSettings } from "@/app/actions";
 import { uploadMediaUrlsToPostMyPost, uploadFileToPostMyPost, createPublication, getPostMyPostAccounts, type PostMyPostFileId } from "@/lib/postmypost";
 import { createSlideshowFile, type SlideshowFile } from "@/lib/slideshow";
 import { getPublicationTextLimitViolation } from "@/lib/publishingText";
+import {
+  classifyPostMedia,
+  isPinterestNetwork,
+  isTikTokNetwork,
+  matchesContentFilter,
+  shouldUseSlideshow,
+} from "@/lib/publishingRules";
 import { prepareInstagramMediaForPublish, type PreparedInstagramMedia } from "@/lib/instagram";
 import { firestore } from "@/lib/firebase-admin";
 import { FieldValue } from "firebase-admin/firestore";
@@ -64,6 +71,17 @@ class PublishRouteError extends Error {
 
 function sha256(input: string): string {
   return crypto.createHash("sha256").update(input).digest("hex");
+}
+
+function resolvePublishNetworkIdentity(
+  net: PublishNetwork,
+  pmpAccount?: { channel_id?: string | number; chanel_id?: string | number }
+) {
+  return {
+    name: net.name,
+    platform: net.platform,
+    pmpChannelId: net.pmpChannelId ?? pmpAccount?.channel_id ?? pmpAccount?.chanel_id,
+  };
 }
 
 function normalizePostIdentity(postKey: unknown, postUrl: unknown, mediaUrls: string[]): string {
@@ -249,11 +267,7 @@ export async function POST(req: Request) {
 
     preparedMedia = await prepareAudioSafeMedia(mediaUrls, mediaAudioUrls, settings || undefined, postKey, postUrl);
     mediaUrls = preparedMedia.mediaUrls;
-
-    const hasVideo = mediaUrls.some((u: string) => /\.(mp4|mov|avi|webm)(?:\?|$)/i.test(u));
-    const hasImage = mediaUrls.some((u: string) => !/\.(mp4|mov|avi|webm)(?:\?|$)/i.test(u));
-    const isSingleVideo = mediaUrls.length === 1 && hasVideo;
-    const isMixed = hasVideo && hasImage;
+    const media = classifyPostMedia(mediaUrls);
 
     // Cache uploaded file IDs to avoid duplicate work
     let fileIdsOriginal: PostMyPostFileId[] | null = null;
@@ -300,22 +314,7 @@ export async function POST(req: Request) {
       seenAccountIds.add(accountId);
 
       const pubSettings = net.publishingSettings || {};
-      
-      const isSingleImage = !hasVideo && mediaUrls.length === 1;
-      const isPhotoCarousel = !hasVideo && mediaUrls.length > 1;
-
-      // Filter logic
-      let filters = pubSettings.contentFilter || 'none';
-      if (!Array.isArray(filters)) {
-        if (filters === 'only_reels') filters = ['single_video'];
-        else if (filters === 'exclude_reels') filters = ['single_image', 'carousel', 'mixed_carousel'];
-        else filters = ['single_image', 'single_video', 'carousel', 'mixed_carousel'];
-      }
-
-      if (isSingleVideo && !filters.includes('single_video')) continue;
-      if (isSingleImage && !filters.includes('single_image')) continue;
-      if (isPhotoCarousel && !filters.includes('carousel')) continue;
-      if (isMixed && !filters.includes('mixed_carousel')) continue;
+      if (!matchesContentFilter(media, pubSettings.contentFilter)) continue;
 
       const baseLockId = sha256(JSON.stringify([userDataKey, projectId, accountId, postIdentity]));
       const lockId = forceDuplicate
@@ -363,14 +362,9 @@ export async function POST(req: Request) {
 
     for (const candidate of claimed) {
       const net = candidate.net;
-      const pmpAccount = pmpAccountsById.get(candidate.accountId);
-      const pmpChannelId = net.pmpChannelId ?? pmpAccount?.channel_id ?? pmpAccount?.chanel_id;
+      const networkIdentity = resolvePublishNetworkIdentity(net, pmpAccountsById.get(candidate.accountId));
       const violation = getPublicationTextLimitViolation({
-        network: {
-          name: net.name,
-          platform: net.platform,
-          pmpChannelId,
-        },
+        network: networkIdentity,
         title: net.adaptedTitle || "",
         content: net.adaptedText || originalCaption || "",
       });
@@ -397,39 +391,9 @@ export async function POST(req: Request) {
     for (const candidate of claimed) {
       const net = candidate.net;
       const pubSettings = net.publishingSettings || {};
-      const platform = (net.platform || net.name || '').toLowerCase();
-      const isTikTok = platform.includes('tiktok');
-
-      const isSingleImage = !hasVideo && mediaUrls.length === 1;
-      const isPhotoCarousel = !hasVideo && mediaUrls.length > 1;
-
-      // Slideshow Mode
-      let mode = pubSettings.slideshowMode || 'auto';
-      let useSlideshow = false;
-
-      const isAuto = !Array.isArray(mode) && mode !== 'never' && mode !== 'always';
-
-      if (isAuto) {
-        if (['reddit', 'tiktok', 'reels', 'youtube'].some(p => platform.includes(p))) {
-          if (mediaUrls.length > 1) useSlideshow = true;
-        } else if (['linkedin', 'pinterest'].some(p => platform.includes(p))) {
-           if (isMixed && mediaUrls.length > 1) useSlideshow = true;
-        }
-      } else {
-        if (!Array.isArray(mode)) {
-          if (mode === 'always') mode = ['mixed_carousel', 'photo_carousel', 'single_image'];
-          else mode = []; // never
-        }
-
-        if (isMixed && mode.includes('mixed_carousel')) useSlideshow = true;
-        if (isPhotoCarousel && mode.includes('photo_carousel')) useSlideshow = true;
-        if (isSingleImage && mode.includes('single_image')) useSlideshow = true;
-      }
-
-      // TikTok must receive exactly one video. Never send image/carousel file_ids to it.
-      if (isTikTok && !isSingleVideo) {
-        useSlideshow = true;
-      }
+      const networkIdentity = resolvePublishNetworkIdentity(net, pmpAccountsById.get(candidate.accountId));
+      const isTikTok = isTikTokNetwork(networkIdentity);
+      const useSlideshow = shouldUseSlideshow(media, pubSettings.slideshowMode, networkIdentity);
 
       let currentFileIds: PostMyPostFileId[] = [];
       if (useSlideshow) {
@@ -487,7 +451,7 @@ export async function POST(req: Request) {
       if (title) detail.title = title;
       
       const effectivePinLink = pubSettings.pinterestLink || settings?.PINTEREST_LINK || '';
-      if (effectivePinLink && (net.platform || net.name || '').toLowerCase().includes('pinterest')) {
+      if (effectivePinLink && isPinterestNetwork(networkIdentity)) {
         detail.link = effectivePinLink;
       }
 

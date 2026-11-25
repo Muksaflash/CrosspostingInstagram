@@ -77,7 +77,7 @@ export function normalizePlatformKey(network: PlatformTextNetwork): string {
   if (channelPlatform) return channelPlatform;
 
   const source = `${network.platform || ""} ${network.name || ""}`.toLowerCase();
-  if (includesAny(source, ["pinterest", "pin", "pinteres"])) return "pinterest";
+  if (includesAny(source, ["pinterest", "pinteres"]) || /\bpin\b/.test(source)) return "pinterest";
   if (includesAny(source, ["threads"])) return "threads";
   if (includesAny(source, ["linkedin", "linked in"])) return "linkedin";
   if (includesAny(source, ["telegram", "tg"])) return "telegram";
@@ -138,15 +138,21 @@ export function trimTextToLimit(value: string, max: number, unit: TextLengthUnit
 
   const suffix = max > 3 ? "..." : "";
   const target = Math.max(0, max - measureTextLength(suffix, unit));
-  let current = "";
+  const chunks: string[] = [];
+  let currentLength = 0;
 
   for (const char of Array.from(value)) {
-    const next = current + char;
-    if (measureTextLength(next, unit) > target) break;
-    current = next;
+    const charLength = unit === "utf8Bytes"
+      ? Buffer.byteLength(char, "utf8")
+      : unit === "utf16"
+        ? char.length
+        : 1;
+    if (currentLength + charLength > target) break;
+    chunks.push(char);
+    currentLength += charLength;
   }
 
-  let trimmed = current.trimEnd();
+  let trimmed = chunks.join("").trimEnd();
   const boundary = Math.max(
     trimmed.lastIndexOf(" "),
     trimmed.lastIndexOf("\n"),
