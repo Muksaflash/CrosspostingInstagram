@@ -7,7 +7,7 @@ import { translations } from "@/i18n/translations";
 import { DEFAULT_OPENAI_MODEL } from "@/lib/openaiModels";
 import OpenAiModelSelect from "@/components/OpenAiModelSelect";
 import { defaultPrompts, PLATFORM_KEYS, type PlatformKey, detectPlatform } from "@/lib/prompts";
-import { normalizePlatformKey } from "@/lib/platformTextLimits";
+import { getPlatformTextLimits, normalizePlatformKey } from "@/lib/platformTextLimits";
 import { type SocialNetwork, type PublishingSettings } from "@/lib/types";
 import { type InstagramPost } from "@/lib/instagram";
 import Image from "next/image";
@@ -23,6 +23,13 @@ registerLocale("en", enLocale);
 
 const resolveNetworkPlatform = (net: { pmpChannelId?: string | number; platform?: string; name?: string }) =>
   normalizePlatformKey(net);
+
+const resolveNetworkPlatformLabel = (net: { pmpChannelId?: string | number; platform?: string; name?: string }) => {
+  const known = getPlatformTextLimits(net)?.label;
+  if (known) return known;
+  const raw = typeof net.platform === "string" ? net.platform.trim() : "";
+  return raw ? raw.charAt(0).toUpperCase() + raw.slice(1) : "";
+};
 
 
 function QuotaWidget({ quotas, fetchQuotas, loading }: {
@@ -1394,27 +1401,39 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
                   </div>
 
                   <div className="grid gap-4 md:grid-cols-2">
-                    {networks.map((net, idx) => (
+                    {networks.map((net, idx) => {
+                      const platformLabel = resolveNetworkPlatformLabel(net);
+                      return (
                       <div key={net._docId || net.accountId || idx} className={`relative rounded-xl border p-4 transition-all ${net.enabled ? 'bg-white dark:bg-zinc-900 border-gray-200 dark:border-zinc-700' : 'bg-gray-50 dark:bg-zinc-800 border-gray-100 dark:border-zinc-800 opacity-75'}`}>
-                        <div className="mb-3 flex items-center justify-between">
-                          <div className="flex items-center gap-2">
-                            <input
-                              type="text"
-                              className="font-medium bg-transparent border-b border-transparent hover:border-gray-300 dark:border-zinc-600 focus:border-blue-500 focus:outline-none transition-colors max-w-[150px] truncate"
-                              value={net.name}
-                              onChange={(e) => {
-                                const newNet = [...networks];
-                                newNet[idx].name = e.target.value;
-                                setNetworks(newNet);
-                              }}
-                              onBlur={() => {
-                                saveSocialNetwork(net._docId || net.accountId || net.name, networks[idx]);
-                              }}
-                              title="Rename network"
-                            />
-                            {net.status === 'loading' && <RefreshCw className="h-3 w-3 animate-spin text-gray-400" />}
+                        <div className="mb-3 flex items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            {platformLabel && (
+                              <div className="flex items-center gap-2">
+                                <span className="text-base font-semibold leading-tight text-gray-900 dark:text-gray-100">
+                                  {platformLabel}
+                                </span>
+                                {net.status === 'loading' && <RefreshCw className="h-3 w-3 animate-spin text-gray-400" />}
+                              </div>
+                            )}
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                className={`bg-transparent border-b border-transparent hover:border-gray-300 dark:hover:border-zinc-600 focus:border-blue-500 focus:outline-none transition-colors w-full max-w-[220px] truncate ${platformLabel ? 'mt-0.5 text-sm text-gray-600 dark:text-gray-300' : 'text-base font-medium text-gray-900 dark:text-gray-100'}`}
+                                value={net.name}
+                                onChange={(e) => {
+                                  const newNet = [...networks];
+                                  newNet[idx].name = e.target.value;
+                                  setNetworks(newNet);
+                                }}
+                                onBlur={() => {
+                                  saveSocialNetwork(net._docId || net.accountId || net.name, networks[idx]);
+                                }}
+                                title="Rename network"
+                              />
+                              {!platformLabel && net.status === 'loading' && <RefreshCw className="h-3 w-3 animate-spin text-gray-400" />}
+                            </div>
                           </div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 shrink-0">
                             <label className="relative inline-flex items-center cursor-pointer">
                             <input type="checkbox" checked={net.enabled} onChange={() => toggleNetwork(idx)} className="sr-only peer" />
                             <div className="w-9 h-5 bg-gray-200 dark:bg-zinc-700 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-blue-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white dark:bg-zinc-900 after:border-gray-300 dark:border-zinc-600 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
@@ -1563,7 +1582,8 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
                           </div>
                         )}
                       </div>
-                    ))}
+                      );
+                    })}
                 </div>
               </div>
             </div>

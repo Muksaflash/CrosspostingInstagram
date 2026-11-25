@@ -563,3 +563,26 @@ test('handleSuggestPrompt resolves platform via pmpChannelId when platform is nu
   assert.equal(app.networkSaves.length, 1);
   assert.equal(app.networkSaves[0][1].prompt, prompts.defaultPrompts.ru.vkontakte);
 });
+
+test('network card renders platform label above editable account name input', () => {
+  const app = harness('ru', {
+    initialNetworks: [
+      { _docId: 'acc-1', accountId: 'acc-1', name: 'my_channel_name', platform: null, pmpChannelId: 16, enabled: true, prompt: 'p' },
+      { _docId: 'acc-2', accountId: 'acc-2', name: 'Brand Board', platform: 'pinterest', pmpChannelId: 7, enabled: true, prompt: 'p' },
+    ],
+  });
+  const tree = app.render();
+  const text = textOf(tree);
+  assert.ok(text.includes('YouTube'), 'Expected YouTube platform label on card');
+  assert.ok(text.includes('Pinterest'), 'Expected Pinterest platform label on card');
+
+  const renameInputs = findNodes(tree, node => node.type === 'input' && node.props.title === 'Rename network');
+  assert.equal(renameInputs.length, 2);
+  assert.equal(renameInputs[0].props.value, 'my_channel_name');
+  assert.ok(String(renameInputs[0].props.className).includes('text-sm'));
+
+  renameInputs[0].props.onChange({ target: { value: 'Renamed Studio' } });
+  renameInputs[0].props.onBlur();
+  assert.equal(app.networkSaves.length, 1);
+  assert.equal(app.networkSaves[0][1].name, 'Renamed Studio');
+});
