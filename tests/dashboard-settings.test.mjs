@@ -61,7 +61,7 @@ function textOf(node) {
   return '';
 }
 
-function harness(language = 'en', { deferWrites = false, initialNetworks } = {}) {
+function harness(language = 'en', { deferWrites = false, initialNetworks, quotas = null } = {}) {
   const state = [];
   const memo = [];
   const effects = [];
@@ -108,7 +108,7 @@ function harness(language = 'en', { deferWrites = false, initialNetworks } = {})
     }) },
     '@/app/actions': new Proxy({ getUserSettings: () => {
       const read = deferred(); reads.push(read); return read.promise;
-    }, getQuotas: async () => null, adaptPostText: async (...args) => {
+    }, getQuotas: async () => (typeof quotas === 'function' ? quotas() : quotas), adaptPostText: async (...args) => {
       adaptations.push(args); return { title: 'Fixture title', text: 'Adapted text' };
     }, saveSocialNetwork: async (...args) => { networkSaves.push(args); }, saveUserSetting: async (...args) => {
       saves.push(args);
@@ -347,10 +347,24 @@ test('Firestore write errors reach the caller for model settings without changin
   await actions.saveUserSetting('LANGUAGE', 'ru');
 });
 
-test('legacy Cloudinary settings are never returned or rewritten, and Instagram quota is preserved', async () => {
+test('legacy Cloudinary settings are never returned or rewritten, and Instagram + Apify quotas are handled', async t => {
   const retired = ['CLOUD_NAME', 'API_KEY', 'API_SECRET', 'REG_DATE'].map(field => `CLOUDINARY_${field}`);
   const settings = { RAPIDAPI_KEY: 'fixture', POSTMYPOST_PROJECT_ID: '321' };
   const resetEpochMs = new Date(2026, 0, 15).getTime();
+  const apifyQuotaFixture = {
+    usedUsd: 0.75,
+    limitUsd: 5,
+    remainingUsd: 4.25,
+    pricePerPostUsd: 0.0027,
+    estimatedPostsRemaining: 1574,
+    estimatedFeedChecksRemaining: 131,
+    postsPerFeedCheck: 12,
+    planLabel: 'FREE',
+    refreshDate: '01.12',
+  };
+  let apifyQuotaResult = apifyQuotaFixture;
+  let apifyQuotaShouldThrow = false;
+  let apifyQuotaCalls = 0;
   let quotaReads = 0;
   let writes = 0;
   const firestore = {
@@ -375,18 +389,44 @@ test('legacy Cloudinary settings are never returned or rewritten, and Instagram 
       } }) };
     },
   };
+  t.mock.method(console, 'error', () => {});
   const actions = load('src/app/actions.ts', {
     '@/auth': { auth: async () => ({ user: { email: 'fixture@example.invalid' } }) },
     '@/lib/firebase-admin': { firestore },
+    '@/lib/apify': {
+      getApifyQuota: async token => {
+        apifyQuotaCalls++;
+        assert.equal(token, 'fixture');
+        if (apifyQuotaShouldThrow) throw new Error('Apify quota error');
+        return apifyQuotaResult;
+      },
+    },
     'firebase-admin/firestore': {}, 'next/cache': {}, 'next/headers': {},
   });
   assert.deepEqual(await actions.getUserSettings(), settings);
   for (const key of retired) await assert.rejects(actions.saveUserSetting(key, 'fixture'), /SETTING_REMOVED/);
   assert.equal(writes, 0);
-  assert.deepEqual(await actions.getQuotas(), { instagram: { limit: 1000, remaining: 42 }, instagramRefreshDate: '15.01' });
+  assert.deepEqual(await actions.getQuotas(), {
+    instagram: { limit: 1000, remaining: 42 },
+    instagramRefreshDate: '15.01',
+    apify: null,
+  });
+  assert.equal(apifyQuotaCalls, 0);
   settings.APIFY_TOKEN = 'fixture';
-  assert.deepEqual(await actions.getQuotas(), { instagram: null, instagramRefreshDate: null });
+  assert.deepEqual(await actions.getQuotas(), {
+    instagram: null,
+    instagramRefreshDate: null,
+    apify: apifyQuotaFixture,
+  });
   assert.equal(quotaReads, 1);
+  assert.equal(apifyQuotaCalls, 1);
+
+  apifyQuotaShouldThrow = true;
+  assert.deepEqual(await actions.getQuotas(), {
+    instagram: null,
+    instagramRefreshDate: null,
+    apify: null,
+  });
 });
 
 function openAdvancedSettings(app, idx = 0) {
@@ -562,4 +602,68 @@ test('network card renders platform label above editable account name input', ()
   renameInputs[0].props.onBlur();
   assert.equal(app.networkSaves.length, 1);
   assert.equal(app.networkSaves[0][1].name, 'Renamed Studio');
+});
+
+test('QuotaWidget renders Apify collapsed badge and expanded details in RU and EN without breaking RapidAPI', async () => {
+  const apifyQuota = {
+    usedUsd: 0.75,
+    limitUsd: 5,
+    remainingUsd: 4.25,
+    pricePerPostUsd: 0.0027,
+    estimatedPostsRemaining: 1574,
+    estimatedFeedChecksRemaining: 131,
+    postsPerFeedCheck: 12,
+    planLabel: 'FREE',
+    refreshDate: '01.12',
+  };
+
+  const renderQuotaWidget = tree => {
+    const [node] = findNodes(tree, el => typeof el.type === 'function' && el.type.name === 'QuotaWidget');
+    assert.ok(node, 'Missing QuotaWidget element');
+    return node.type(node.props);
+  };
+
+  for (const language of ['en', 'ru']) {
+    const app = harness(language, {
+      quotas: { instagram: null, instagramRefreshDate: null, apify: apifyQuota },
+    });
+    const beforeLoad = renderQuotaWidget(app.render());
+    assert.equal(beforeLoad, null);
+
+    app.flushEffects();
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    const collapsed = renderQuotaWidget(app.render());
+    const collapsedText = textOf(collapsed);
+    assert.ok(collapsedText.includes(app.words.limitsAndQuotas));
+    assert.ok(collapsedText.includes(`Apify: ~1574 ${app.words.apifyPostsShort} ($4.25)`));
+
+    const [toggleHeader] = findNodes(
+      collapsed,
+      node => typeof node.props.onClick === 'function' && textOf(node).includes(app.words.limitsAndQuotas)
+    );
+    assert.ok(toggleHeader, 'Missing QuotaWidget toggle header');
+    toggleHeader.props.onClick();
+
+    const expanded = renderQuotaWidget(app.render());
+    const expandedText = textOf(expanded);
+    assert.ok(expandedText.includes('Apify (Instagram)'));
+    assert.ok(expandedText.includes('1574'));
+    assert.ok(expandedText.includes('$4.25 / $5.00'));
+    assert.ok(expandedText.includes('$0.75'));
+    assert.ok(expandedText.includes('$0.0027/'));
+    assert.ok(expandedText.includes('~131'));
+    assert.ok(expandedText.includes('12'));
+    assert.ok(expandedText.includes(`${app.words.willUpdate} 01.12`));
+  }
+
+  const rapidApp = harness('en', {
+    quotas: { instagram: { limit: 1000, remaining: 42 }, instagramRefreshDate: '15.01', apify: null },
+  });
+  rapidApp.render();
+  rapidApp.flushEffects();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const rapidCollapsed = renderQuotaWidget(rapidApp.render());
+  assert.ok(textOf(rapidCollapsed).includes('Insta: 958 / 1000'));
+  assert.ok(!textOf(rapidCollapsed).includes('Apify:'));
 });

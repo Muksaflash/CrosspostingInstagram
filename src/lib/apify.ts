@@ -18,6 +18,27 @@ const USERNAME_RE = /^(?!\.)(?!.*\.\.)[A-Za-z0-9._]{1,30}(?<!\.)$/;
 const RESERVED_PATHS = new Set(['p', 'reel', 'reels', 'tv', 'stories', 'explore', 'accounts']);
 const MEDIA_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+const ACTOR_PRICING_CACHE_TTL_MS = 60 * 60 * 1000;
+const DEFAULT_APIFY_TIER_PRICES_USD: Record<string, number> = {
+  FREE: 0.0027,
+  BRONZE: 0.0023,
+  SILVER: 0.0019,
+  GOLD: 0.0015,
+  PLATINUM: 0.0009,
+  DIAMOND: 0.0005,
+};
+const APIFY_PLAN_TIER_MAP: Record<string, string> = {
+  free: 'FREE',
+  starter: 'BRONZE',
+  bronze: 'BRONZE',
+  personal: 'BRONZE',
+  scale: 'SILVER',
+  silver: 'SILVER',
+  business: 'GOLD',
+  gold: 'GOLD',
+  platinum: 'PLATINUM',
+  diamond: 'DIAMOND',
+};
 
 export interface ApifyClientOptions {
   fetchImpl?: typeof fetch;
@@ -25,6 +46,25 @@ export interface ApifyClientOptions {
   resolveVideoUrl?: (url: string) => Promise<string>;
   timeoutSec?: number;
 }
+
+export interface ApifyQuota {
+  usedUsd: number;
+  limitUsd: number;
+  remainingUsd: number;
+  pricePerPostUsd: number;
+  estimatedPostsRemaining: number;
+  estimatedFeedChecksRemaining: number;
+  postsPerFeedCheck: number;
+  planLabel: string;
+  refreshDate: string | null;
+}
+
+type ActorPricingSnapshot = {
+  tierPrices: Record<string, number>;
+  minimalMaxTotalChargeUsd?: number;
+};
+
+let cachedActorTierPricing: { expiresAt: number; pricing: ActorPricingSnapshot } | null = null;
 
 type ApifyRawItem = {
   id?: string | number | null;
@@ -236,7 +276,7 @@ async function fetchApifyJson<T>(
       void res.body?.cancel().catch(() => undefined);
       return { ok: false, status: res.status };
     }
-    const contentLength = Number(res.headers.get('content-length') || 0);
+    const contentLength = Number(res.headers?.get?.('content-length') || 0);
     if (contentLength > APIFY_MAX_JSON_BYTES) {
       throw new Error('Apify response exceeded size limit');
     }
@@ -544,4 +584,219 @@ export async function muxInstagramVideoAndAudio(
     await cleanup();
     throw error;
   }
+}
+
+type ApifyLimitsResponse = {
+  data?: {
+    monthlyUsageCycle?: { endAt?: string | null } | null;
+    limits?: { maxMonthlyUsageUsd?: number | null } | null;
+    current?: { monthlyUsageUsd?: number | null } | null;
+  } | null;
+};
+
+type ApifyMeResponse = {
+  data?: {
+    plan?: {
+      id?: string | null;
+      tier?: string | null;
+      monthlyUsageCreditsUsd?: number | null;
+    } | null;
+  } | null;
+};
+
+type ApifyActorPricingInfo = {
+  startedAt?: string | null;
+  minimalMaxTotalChargeUsd?: number | null;
+  pricingPerEvent?: {
+    actorChargeEvents?: {
+      result?: {
+        minimalMaxTotalChargeUsd?: number | null;
+        eventTieredPricingUsd?: Record<string, { tieredEventPriceUsd?: number | null } | null> | null;
+      } | null;
+    } | null;
+  } | null;
+};
+
+type ApifyActorResponse = {
+  data?: {
+    pricingInfos?: ApifyActorPricingInfo[] | null;
+  } | null;
+};
+
+async function safeFetchApifyJson<T>(
+  fetchImpl: typeof fetch,
+  token: string,
+  apiPath: string
+): Promise<{ ok: boolean; status: number; data?: T }> {
+  try {
+    return await fetchApifyJson<T>(fetchImpl, token, apiPath, { method: 'GET' }, 15_000);
+  } catch {
+    return { ok: false, status: 0 };
+  }
+}
+
+function resolveApifyPlanTier(plan?: { id?: string | null; tier?: string | null } | null): string {
+  const rawTier = typeof plan?.tier === 'string' ? plan.tier.trim().toLowerCase() : '';
+  if (rawTier && APIFY_PLAN_TIER_MAP[rawTier]) {
+    return APIFY_PLAN_TIER_MAP[rawTier];
+  }
+  const rawId = typeof plan?.id === 'string' ? plan.id.trim().toLowerCase() : '';
+  if (rawId && APIFY_PLAN_TIER_MAP[rawId]) {
+    return APIFY_PLAN_TIER_MAP[rawId];
+  }
+  return 'FREE';
+}
+
+function formatApifyRefreshDate(endAt: unknown): string | null {
+  if (typeof endAt !== 'string' || !endAt.trim()) return null;
+  const timestampMs = Date.parse(endAt);
+  if (!Number.isFinite(timestampMs)) return null;
+  const date = new Date(timestampMs);
+  const day = String(date.getUTCDate()).padStart(2, '0');
+  const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+  return `${day}.${month}`;
+}
+
+function selectLatestPricingInfo(pricingInfos: ApifyActorPricingInfo[]): ApifyActorPricingInfo | null {
+  if (!pricingInfos.length) return null;
+  const now = Date.now();
+  const active = pricingInfos.filter((info) => {
+    if (!info || typeof info !== 'object') return false;
+    if (!info.startedAt) return true;
+    const startedMs = Date.parse(info.startedAt);
+    return Number.isFinite(startedMs) && startedMs <= now;
+  });
+  if (!active.length) {
+    return pricingInfos[pricingInfos.length - 1] ?? null;
+  }
+  return active.reduce((latest, current) => {
+    const latestMs = latest?.startedAt ? Date.parse(latest.startedAt) : -Infinity;
+    const currentMs = current?.startedAt ? Date.parse(current.startedAt) : -Infinity;
+    return currentMs >= latestMs ? current : latest;
+  });
+}
+
+function parseActorPricing(actorPayload?: ApifyActorResponse | null): ActorPricingSnapshot | null {
+  const pricingInfos = actorPayload?.data?.pricingInfos;
+  if (!Array.isArray(pricingInfos) || !pricingInfos.length) return null;
+
+  const selected = selectLatestPricingInfo(pricingInfos);
+  if (!selected) return null;
+
+  const resultEvent = selected.pricingPerEvent?.actorChargeEvents?.result;
+  const tieredMap = resultEvent?.eventTieredPricingUsd;
+  const tierPrices: Record<string, number> = {};
+
+  if (tieredMap && typeof tieredMap === 'object') {
+    for (const [tierKey, entry] of Object.entries(tieredMap)) {
+      const price = entry?.tieredEventPriceUsd;
+      if (typeof price === 'number' && Number.isFinite(price) && price > 0) {
+        tierPrices[tierKey.toUpperCase()] = price;
+      }
+    }
+  }
+
+  const rawMinCharge = selected.minimalMaxTotalChargeUsd ?? resultEvent?.minimalMaxTotalChargeUsd;
+  const minimalMaxTotalChargeUsd =
+    typeof rawMinCharge === 'number' && Number.isFinite(rawMinCharge) && rawMinCharge > 0
+      ? rawMinCharge
+      : undefined;
+
+  if (!Object.keys(tierPrices).length && minimalMaxTotalChargeUsd === undefined) {
+    return null;
+  }
+
+  return { tierPrices, minimalMaxTotalChargeUsd };
+}
+
+/** Fetches Apify monthly credit usage and converts remaining USD budget into estimated Instagram posts and feed checks. */
+export async function getApifyQuota(
+  apifyToken: string,
+  options: Pick<ApifyClientOptions, 'fetchImpl'> = {}
+): Promise<ApifyQuota | null> {
+  const token = (apifyToken || '').trim();
+  if (!token) return null;
+
+  const fetchImpl = options.fetchImpl || fetch;
+  const usePricingCache = !options.fetchImpl;
+  const cachedPricing =
+    usePricingCache && cachedActorTierPricing && cachedActorTierPricing.expiresAt > Date.now()
+      ? cachedActorTierPricing.pricing
+      : null;
+
+  const [limitsRes, meRes, actorRes] = await Promise.all([
+    safeFetchApifyJson<ApifyLimitsResponse>(fetchImpl, token, '/users/me/limits'),
+    safeFetchApifyJson<ApifyMeResponse>(fetchImpl, token, '/users/me'),
+    cachedPricing
+      ? Promise.resolve(null)
+      : safeFetchApifyJson<ApifyActorResponse>(fetchImpl, token, `/acts/${APIFY_INSTAGRAM_ACTOR}`),
+  ]);
+
+  const limitsData = limitsRes.ok ? limitsRes.data?.data : null;
+  const maxMonthlyUsageRaw = limitsData?.limits?.maxMonthlyUsageUsd;
+  const currentMonthlyUsageRaw = limitsData?.current?.monthlyUsageUsd;
+
+  if (
+    !limitsData ||
+    typeof maxMonthlyUsageRaw !== 'number' ||
+    !Number.isFinite(maxMonthlyUsageRaw) ||
+    typeof currentMonthlyUsageRaw !== 'number' ||
+    !Number.isFinite(currentMonthlyUsageRaw)
+  ) {
+    console.warn(`Apify quota unavailable: invalid or missing limits response (status=${limitsRes.status})`);
+    return null;
+  }
+
+  const plan = meRes.ok ? meRes.data?.data?.plan : null;
+  const tier = resolveApifyPlanTier(plan);
+  const planLabel =
+    (typeof plan?.id === 'string' && plan.id.trim()) ||
+    (typeof plan?.tier === 'string' && plan.tier.trim()) ||
+    'Free';
+
+  let pricing = cachedPricing;
+  if (!pricing && actorRes?.ok) {
+    pricing = parseActorPricing(actorRes.data);
+    if (pricing && usePricingCache) {
+      cachedActorTierPricing = {
+        expiresAt: Date.now() + ACTOR_PRICING_CACHE_TTL_MS,
+        pricing,
+      };
+    }
+  }
+
+  const pricePerPostUsd =
+    pricing?.tierPrices[tier] ??
+    pricing?.minimalMaxTotalChargeUsd ??
+    DEFAULT_APIFY_TIER_PRICES_USD[tier] ??
+    DEFAULT_APIFY_TIER_PRICES_USD.FREE;
+
+  const rawPlanCredits = Number(plan?.monthlyUsageCreditsUsd);
+  const planCredits = Number.isFinite(rawPlanCredits) && rawPlanCredits > 0 ? rawPlanCredits : 0;
+  const maxCap = maxMonthlyUsageRaw > 0 ? maxMonthlyUsageRaw : 0;
+  const limitUsd =
+    planCredits > 0 && maxCap > 0
+      ? Math.min(planCredits, maxCap)
+      : planCredits > 0
+        ? planCredits
+        : maxCap;
+
+  const usedUsd = Math.max(0, Number(currentMonthlyUsageRaw) || 0);
+  const remainingUsd = Math.max(0, Number((limitUsd - usedUsd).toFixed(6)));
+  const estimatedPostsRemaining = pricePerPostUsd > 0 ? Math.floor(remainingUsd / pricePerPostUsd) : 0;
+  const postsPerFeedCheck = APIFY_WINDOW_LIMIT;
+  const estimatedFeedChecksRemaining = Math.floor(estimatedPostsRemaining / postsPerFeedCheck);
+  const refreshDate = formatApifyRefreshDate(limitsData.monthlyUsageCycle?.endAt);
+
+  return {
+    usedUsd,
+    limitUsd,
+    remainingUsd,
+    pricePerPostUsd,
+    estimatedPostsRemaining,
+    estimatedFeedChecksRemaining,
+    postsPerFeedCheck,
+    planLabel,
+    refreshDate,
+  };
 }

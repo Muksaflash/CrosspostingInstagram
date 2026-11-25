@@ -32,13 +32,25 @@ const resolveNetworkPlatformLabel = (net: { pmpChannelId?: string | number; plat
 };
 
 
+function interpolateText(template: string, values: Record<string, string | number> = {}) {
+  let text = template;
+  for (const [key, value] of Object.entries(values)) {
+    text = text.replace(`{${key}}`, () => String(value));
+  }
+  return text;
+}
+
+function formatUsdPrice(amount: number): string {
+  return `$${amount.toFixed(4).replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1')}`;
+}
+
 function QuotaWidget({ quotas, fetchQuotas, loading }: {
   quotas: Awaited<ReturnType<typeof getQuotas>> | null; fetchQuotas: () => Promise<void>; loading: boolean;
 }) {
   const { t } = useLanguage();
   const [isOpen, setIsOpen] = useState(false);
 
-  if (!quotas?.instagram) return null;
+  if (!quotas?.instagram && !quotas?.apify) return null;
 
   return (
     <div className="bg-white dark:bg-zinc-900 rounded-xl shadow-sm mb-6 border border-gray-100 dark:border-zinc-800 overflow-hidden">
@@ -51,10 +63,17 @@ function QuotaWidget({ quotas, fetchQuotas, loading }: {
             {t('dashboard', 'limitsAndQuotas')}
           </h2>
           {!isOpen && (
-            <div className="flex gap-3 text-xs font-medium text-gray-500 dark:text-gray-400">
-              <span className="bg-gray-100 dark:bg-zinc-800 px-2 py-1 rounded">
-                Insta: {quotas.instagram.limit - quotas.instagram.remaining} / {quotas.instagram.limit}
-              </span>
+            <div className="flex flex-wrap gap-2 text-xs font-medium text-gray-500 dark:text-gray-400">
+              {quotas.apify && (
+                <span className="bg-gray-100 dark:bg-zinc-800 px-2 py-1 rounded">
+                  Apify: ~{quotas.apify.estimatedPostsRemaining} {t('dashboard', 'apifyPostsShort')} (${quotas.apify.remainingUsd.toFixed(2)})
+                </span>
+              )}
+              {quotas.instagram && (
+                <span className="bg-gray-100 dark:bg-zinc-800 px-2 py-1 rounded">
+                  Insta: {quotas.instagram.limit - quotas.instagram.remaining} / {quotas.instagram.limit}
+                </span>
+              )}
             </div>
           )}
         </div>
@@ -77,16 +96,47 @@ function QuotaWidget({ quotas, fetchQuotas, loading }: {
       </div>
 
       {isOpen && (
-        <div className="p-4 pt-0 border-t border-gray-100 dark:border-zinc-800">
-          <div className="mt-4 overflow-hidden rounded-lg border">
-            <div className="bg-[#2D5A40] text-white px-4 py-2 font-medium text-sm">
-              {t('dashboard', 'requestsPerMonth')}
+        <div className="p-4 pt-0 border-t border-gray-100 dark:border-zinc-800 space-y-4">
+          {quotas.apify && (
+            <div className="mt-4 overflow-hidden rounded-lg border">
+              <div className="bg-[#2D5A40] text-white px-4 py-2 font-medium text-sm">
+                {t('dashboard', 'apifyQuotaTitle')}
+              </div>
+              <div className="p-4 space-y-1 text-sm bg-gray-50 dark:bg-zinc-800">
+                <p className="font-medium text-gray-900 dark:text-gray-100">
+                  {interpolateText(t('dashboard', 'apifyPostsRemaining'), { count: quotas.apify.estimatedPostsRemaining })}
+                </p>
+                <p className="text-gray-700 dark:text-gray-300">
+                  {interpolateText(t('dashboard', 'apifyCreditsLine'), {
+                    remaining: quotas.apify.remainingUsd.toFixed(2),
+                    limit: quotas.apify.limitUsd.toFixed(2),
+                    used: quotas.apify.usedUsd.toFixed(2),
+                  })}
+                </p>
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  {interpolateText(t('dashboard', 'apifyPriceHint'), {
+                    price: formatUsdPrice(quotas.apify.pricePerPostUsd),
+                    checks: quotas.apify.estimatedFeedChecksRemaining,
+                    perCheck: quotas.apify.postsPerFeedCheck,
+                  })}
+                </p>
+                {quotas.apify.refreshDate && (
+                  <p className="text-gray-600 dark:text-gray-400">{t('dashboard', 'willUpdate')} {quotas.apify.refreshDate}</p>
+                )}
+              </div>
             </div>
-            <div className="p-4 space-y-1 text-sm bg-gray-50 dark:bg-zinc-800">
-              <p className="text-gray-900 dark:text-gray-100">{quotas.instagram.limit - quotas.instagram.remaining} {t('dashboard', 'outOf')} {quotas.instagram.limit}</p>
-              {quotas.instagramRefreshDate && <p className="text-gray-600 dark:text-gray-400">{t('dashboard', 'willUpdate')} {quotas.instagramRefreshDate}</p>}
+          )}
+          {quotas.instagram && (
+            <div className="mt-4 overflow-hidden rounded-lg border">
+              <div className="bg-[#2D5A40] text-white px-4 py-2 font-medium text-sm">
+                {t('dashboard', 'requestsPerMonth')}
+              </div>
+              <div className="p-4 space-y-1 text-sm bg-gray-50 dark:bg-zinc-800">
+                <p className="text-gray-900 dark:text-gray-100">{quotas.instagram.limit - quotas.instagram.remaining} {t('dashboard', 'outOf')} {quotas.instagram.limit}</p>
+                {quotas.instagramRefreshDate && <p className="text-gray-600 dark:text-gray-400">{t('dashboard', 'willUpdate')} {quotas.instagramRefreshDate}</p>}
+              </div>
             </div>
-          </div>
+          )}
         </div>
       )}
     </div>
@@ -445,13 +495,8 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
     forcedDuplicate?: boolean;
   };
 
-  const formatDashboardText = (keyPath: string, values: Record<string, string | number> = {}) => {
-    let text = t('dashboard', keyPath);
-    for (const [key, value] of Object.entries(values)) {
-      text = text.replace(`{${key}}`, String(value));
-    }
-    return text;
-  };
+  const formatDashboardText = (keyPath: string, values: Record<string, string | number> = {}) =>
+    interpolateText(t('dashboard', keyPath), values);
 
   const createForceAttemptId = () => {
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {

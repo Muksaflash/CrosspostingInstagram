@@ -7,6 +7,11 @@ export const translations = {
       requestsPerMonth: "Instagram requests per month",
       outOf: "out of",
       willUpdate: "Will update",
+      apifyQuotaTitle: "Apify (Instagram)",
+      apifyPostsShort: "posts",
+      apifyPostsRemaining: "~{count} posts remaining",
+      apifyCreditsLine: "Credits: ${remaining} / ${limit} remaining (${used} used)",
+      apifyPriceHint: "{price}/post · ~{checks} feed checks ({perCheck} posts/check)",
       tabs: {
         dashboard: "Dashboard",
         settings: "Settings"
@@ -172,6 +177,11 @@ export const translations = {
       requestsPerMonth: "Запросов к Instagram за месячный период",
       outOf: "из",
       willUpdate: "Обновится",
+      apifyQuotaTitle: "Apify (Instagram)",
+      apifyPostsShort: "постов",
+      apifyPostsRemaining: "Осталось постов: ~{count}",
+      apifyCreditsLine: "Кредиты: ${remaining} / ${limit} осталось (использовано ${used})",
+      apifyPriceHint: "{price}/пост · ~{checks} проверок ленты (по {perCheck} постов)",
       tabs: {
         dashboard: "Дашборд",
         settings: "Настройки"

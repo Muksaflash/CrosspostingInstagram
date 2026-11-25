@@ -8,6 +8,7 @@ import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { type SocialNetwork } from "@/lib/types";
 import { type InstagramPost } from "@/lib/instagram";
+import { type ApifyQuota } from "@/lib/apify";
 
 type FetchPostResult =
   | { ok: true; post: InstagramPost }
@@ -665,10 +666,24 @@ export async function getQuotas() {
 
   const settings = await getUserSettings();
 
-  const metrics: { instagram: { limit: number; remaining: number } | null; instagramRefreshDate: string | null } = {
+  const metrics: {
+    instagram: { limit: number; remaining: number } | null;
+    instagramRefreshDate: string | null;
+    apify: ApifyQuota | null;
+  } = {
     instagram: null,
     instagramRefreshDate: null,
+    apify: null,
   };
+
+  try {
+    if (settings?.APIFY_TOKEN?.trim()) {
+      const { getApifyQuota } = await import("@/lib/apify");
+      metrics.apify = await getApifyQuota(settings.APIFY_TOKEN.trim());
+    }
+  } catch (e) {
+    console.error("Failed to get Apify quota:", e);
+  }
 
   try {
     if (settings?.RAPIDAPI_KEY && !settings?.APIFY_TOKEN?.trim()) {
