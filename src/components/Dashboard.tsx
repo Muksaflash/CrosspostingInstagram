@@ -207,6 +207,17 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
     setPreviewImageFailed(false);
   }, [post?.imageUrl]);
 
+  const isAnyModalOpen = isModalOpen || advancedSettingsIdx !== null || Boolean(duplicateConfirm);
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || !isAnyModalOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isAnyModalOpen]);
+
   const loadQuotas = async () => {
     setQuotaLoading(true);
     try {
