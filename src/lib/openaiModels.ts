@@ -11,20 +11,28 @@ type ModelPreset = {
 export const OPENAI_MODEL_PRESETS: readonly ModelPreset[] = [
   { id: 'gpt-6.1-terra', model: 'gpt-6.1-terra', reasoningEffort: 'none' },
   { id: 'gpt-6-luna', model: 'gpt-6-luna', reasoningEffort: 'none' },
-  { id: 'gpt-6.1-sol', model: 'gpt-6.1-sol', reasoningEffort: 'medium' },
-  { id: 'gpt-5.4', model: 'gpt-5.4', reasoningEffort: 'none' },
-  { id: 'gpt-5.4-thinking', model: 'gpt-5.4', reasoningEffort: 'medium' },
-  { id: 'gpt-5.2', model: 'gpt-5.2', reasoningEffort: 'none' },
-  { id: 'gpt-5.2-thinking', model: 'gpt-5.2', reasoningEffort: 'medium' },
-  // Preserve these models' API-default reasoning behavior.
-  { id: 'gpt-5', model: 'gpt-5' },
-  { id: 'gpt-5-mini', model: 'gpt-5-mini' },
-  { id: 'gpt-5-nano', model: 'gpt-5-nano' },
+  { id: 'gpt-6.2-sol', model: 'gpt-6.2-sol', reasoningEffort: 'medium' },
 ];
+
+// Hidden legacy/retiring lookup used only when resolving saved model IDs.
+const LEGACY_OPENAI_MODEL_PRESETS: Record<string, ModelPreset> = {
+  // Active prior-gen / alias IDs stay mapped cleanly.
+  'gpt-6.1-sol': { id: 'gpt-6.1-sol', model: 'gpt-6.1-sol', reasoningEffort: 'medium' },
+  'gpt-5.4': { id: 'gpt-5.4', model: 'gpt-5.4', reasoningEffort: 'none' },
+  'gpt-5.4-thinking': { id: 'gpt-5.4-thinking', model: 'gpt-5.4', reasoningEffort: 'medium' },
+  'gpt-5.2': { id: 'gpt-5.2', model: 'gpt-5.2', reasoningEffort: 'none' },
+  'gpt-5.2-thinking': { id: 'gpt-5.2-thinking', model: 'gpt-5.2', reasoningEffort: 'medium' },
+  // Retiring Dec 11, 2026 IDs route automatically to OpenAI's official replacements.
+  'gpt-5': { id: 'gpt-5', model: 'gpt-6.2-sol', reasoningEffort: 'medium' },
+  'gpt-5-mini': { id: 'gpt-5-mini', model: 'gpt-6.1-terra', reasoningEffort: 'none' },
+  'gpt-5-nano': { id: 'gpt-5-nano', model: 'gpt-6-luna', reasoningEffort: 'none' },
+};
 
 export function resolveOpenAiModel(value?: string): ModelPreset {
   const id = value || DEFAULT_OPENAI_MODEL;
-  const preset = OPENAI_MODEL_PRESETS.find(candidate => candidate.id === id);
+  const preset =
+    OPENAI_MODEL_PRESETS.find(candidate => candidate.id === id) ??
+    (Object.hasOwn(LEGACY_OPENAI_MODEL_PRESETS, id) ? LEGACY_OPENAI_MODEL_PRESETS[id] : undefined);
   // A saved custom/snapshot ID is not silently replaced or rewritten.
   return preset || { id, model: id };
 }

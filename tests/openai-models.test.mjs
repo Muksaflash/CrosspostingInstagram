@@ -69,19 +69,36 @@ after(() => {
   syncBuiltinESMExports();
 });
 
+const activePresetIds = ['gpt-6.1-terra', 'gpt-6-luna', 'gpt-6.2-sol'];
+
+test('preset catalog exposes exactly 3 active models and resolves active/legacy/retiring IDs cleanly', () => {
+  assert.deepEqual(catalog.OPENAI_MODEL_PRESETS.map(preset => preset.id), activePresetIds);
+  assert.equal(catalog.OPENAI_MODEL_PRESETS.length, 3);
+  assert.equal(catalog.DEFAULT_OPENAI_MODEL, 'gpt-6.1-terra');
+  assert.equal('LEGACY_OPENAI_MODEL_PRESETS' in catalog, false);
+
+  assert.deepEqual(catalog.resolveOpenAiModel('gpt-6.1-terra'), { id: 'gpt-6.1-terra', model: 'gpt-6.1-terra', reasoningEffort: 'none' });
+  assert.deepEqual(catalog.resolveOpenAiModel('gpt-6-luna'), { id: 'gpt-6-luna', model: 'gpt-6-luna', reasoningEffort: 'none' });
+  assert.deepEqual(catalog.resolveOpenAiModel('gpt-6.2-sol'), { id: 'gpt-6.2-sol', model: 'gpt-6.2-sol', reasoningEffort: 'medium' });
+  assert.deepEqual(catalog.resolveOpenAiModel('gpt-5'), { id: 'gpt-5', model: 'gpt-6.2-sol', reasoningEffort: 'medium' });
+  assert.deepEqual(catalog.resolveOpenAiModel('gpt-5-mini'), { id: 'gpt-5-mini', model: 'gpt-6.1-terra', reasoningEffort: 'none' });
+  assert.deepEqual(catalog.resolveOpenAiModel('gpt-5-nano'), { id: 'gpt-5-nano', model: 'gpt-6-luna', reasoningEffort: 'none' });
+});
+
 const cases = [
   [undefined, 'gpt-6.1-terra', 'none'],
   ['', 'gpt-6.1-terra', 'none'],
   ['gpt-6.1-terra', 'gpt-6.1-terra', 'none'],
   ['gpt-6-luna', 'gpt-6-luna', 'none'],
+  ['gpt-6.2-sol', 'gpt-6.2-sol', 'medium'],
   ['gpt-6.1-sol', 'gpt-6.1-sol', 'medium'],
   ['gpt-5.4', 'gpt-5.4', 'none'],
   ['gpt-5.4-thinking', 'gpt-5.4', 'medium'],
   ['gpt-5.2', 'gpt-5.2', 'none'],
   ['gpt-5.2-thinking', 'gpt-5.2', 'medium'],
-  ['gpt-5', 'gpt-5', undefined],
-  ['gpt-5-mini', 'gpt-5-mini', undefined],
-  ['gpt-5-nano', 'gpt-5-nano', undefined],
+  ['gpt-5', 'gpt-6.2-sol', 'medium'],
+  ['gpt-5-mini', 'gpt-6.1-terra', 'none'],
+  ['gpt-5-nano', 'gpt-6-luna', 'none'],
   ['custom-thinking-snapshot', 'custom-thinking-snapshot', undefined],
 ];
 for (const [selected, model, effort] of cases) {
@@ -119,9 +136,9 @@ test('title error retains existing fallback without another model or retry', asy
   reply = () => requests.length === 1
     ? Response.json({ choices: [{ message: { content: '{"title":"Original draft title","text":"Prepared text"}' } }] })
     : Response.json({ error: 'fixture failure' }, { status: 500 });
-  assert.equal((await ai.adaptText('Original', 'Prompt', '', 'gpt-6.1-sol', apiKey)).title, 'Original draft title');
+  assert.equal((await ai.adaptText('Original', 'Prompt', '', 'gpt-6.2-sol', apiKey)).title, 'Original draft title');
   assert.equal(requests.length, 2);
-  assert.ok(requests.every(request => request.payload.model === 'gpt-6.1-sol'));
+  assert.ok(requests.every(request => request.payload.model === 'gpt-6.2-sol'));
 });
 
 test('publication shortening uses the centralized default only for a missing selection', async () => {
@@ -140,6 +157,7 @@ for (const language of ['ru', 'en']) {
   test(`${language} model selector preserves new, legacy and custom saved choices in both themes`, () => {
     const labels = translations[language].dashboard.settingsText.models;
     assert.deepEqual(Object.keys(labels).sort(), catalog.OPENAI_MODEL_PRESETS.map(preset => preset.id).sort());
+    assert.deepEqual(Object.keys(labels), activePresetIds);
     for (const [value] of cases) {
       for (const theme of ['light', 'dark']) {
         let saved;
@@ -147,9 +165,15 @@ for (const language of ['ru', 'en']) {
           className: `${theme} bg-white dark:bg-zinc-900` });
         const html = renderToStaticMarkup(element);
         assert.equal(saved, undefined, 'Rendering must not migrate saved settings');
+        const renderedOptions = [...html.matchAll(/<option value="([^"]*)"/g)].map(match => match[1]);
+        const effectiveValue = value || 'gpt-6.1-terra';
+        const expectedOptions = activePresetIds.includes(effectiveValue)
+          ? activePresetIds
+          : [...activePresetIds, effectiveValue];
+        assert.deepEqual(renderedOptions, expectedOptions);
         const selected = html.match(/<option value="([^"]*)" selected=""/g);
         assert.equal(selected?.length, 1);
-        assert.ok(selected[0].includes(`value="${value || 'gpt-6.1-terra'}"`));
+        assert.ok(selected[0].includes(`value="${effectiveValue}"`));
         assert.ok(html.includes(labels['gpt-6.1-terra']));
         assert.ok(html.includes('dark:bg-zinc-900'));
         element.props.onChange({ target: { value: 'gpt-6-luna' } });

@@ -313,22 +313,22 @@ test('a read started before a newer choice preserves it; a read started after sa
   assert.equal(selectorIn(app.render()).props.value, selectedModel);
   app.buttons(app.render(), app.words.tabs.dashboard)[0].props.onClick();
   app.buttons(app.render(), app.words.tabs.settings)[0].props.onClick();
-  app.reads[2].resolve({ OPENAI_MODEL: 'gpt-6.1-sol' });
+  app.reads[2].resolve({ OPENAI_MODEL: 'gpt-6.2-sol' });
   await app.reads[2].promise;
-  assert.equal(selectorIn(app.render()).props.value, 'gpt-6.1-sol');
+  assert.equal(selectorIn(app.render()).props.value, 'gpt-6.2-sol');
 });
 
 test('multiple quick selections serialize writes and preserve the last choice', async () => {
   const app = harness('en', { deferWrites: true });
   const selector = selectorIn(await openModelSettings(app));
-  const first = selector.props.onChange('gpt-6.1-sol');
+  const first = selector.props.onChange('gpt-6.2-sol');
   const superseded = selector.props.onChange('gpt-6.1-terra');
   const last = selector.props.onChange(selectedModel);
   assert.equal(selectorIn(app.render()).props.value, selectedModel);
-  assert.deepEqual(app.saves, [['OPENAI_MODEL', 'gpt-6.1-sol']], 'Last write must not start before the first one settles');
+  assert.deepEqual(app.saves, [['OPENAI_MODEL', 'gpt-6.2-sol']], 'Last write must not start before the first one settles');
   app.writes[0].resolve();
   await Promise.all([first, superseded]);
-  assert.deepEqual(app.saves, [['OPENAI_MODEL', 'gpt-6.1-sol'], ['OPENAI_MODEL', selectedModel]]);
+  assert.deepEqual(app.saves, [['OPENAI_MODEL', 'gpt-6.2-sol'], ['OPENAI_MODEL', selectedModel]]);
   app.writes[1].resolve();
   await last;
   assert.equal(selectorIn(app.render()).props.value, selectedModel);

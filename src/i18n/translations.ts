@@ -38,16 +38,9 @@ export const translations = {
           INSTAGRAM_URL: { label: "Source Instagram Account URL", placeholder: "https://instagram.com/username" },
         },
         models: {
-          "gpt-6.1-terra": "GPT-6.1 Terra (Recommended for posts)",
-          "gpt-6-luna": "GPT-6 Luna (Economical)",
-          "gpt-6.1-sol": "GPT-6.1 Sol (Complex instructions · medium reasoning)",
-          "gpt-5.4": "GPT-5.4 (Previous generation · reserve)",
-          "gpt-5.4-thinking": "GPT-5.4 (Previous generation · medium reasoning)",
-          "gpt-5.2": "GPT-5.2 (Legacy)",
-          "gpt-5.2-thinking": "GPT-5.2 (Legacy · medium reasoning)",
-          "gpt-5": "GPT-5 (Legacy)",
-          "gpt-5-mini": "GPT-5 mini (Legacy)",
-          "gpt-5-nano": "GPT-5 nano (Legacy)"
+          "gpt-6.1-terra": "GPT-6.1 Terra (Recommended · optimal)",
+          "gpt-6-luna": "GPT-6 Luna (Fast · economical)",
+          "gpt-6.2-sol": "GPT-6.2 Sol (Max quality · complex prompts)"
         },
         mainPromptLabel: "Main Prompt",
         mainPromptPlaceholder: "Marketer instruction...",
@@ -233,16 +226,9 @@ export const translations = {
           INSTAGRAM_URL: { label: "Ссылка на Instagram аккаунт источник", placeholder: "https://instagram.com/username" },
         },
         models: {
-          "gpt-6.1-terra": "GPT-6.1 Terra (Рекомендуется для постов)",
-          "gpt-6-luna": "GPT-6 Luna (Экономичная)",
-          "gpt-6.1-sol": "GPT-6.1 Sol (Сложные инструкции · среднее рассуждение)",
-          "gpt-5.4": "GPT-5.4 (Предыдущее поколение · резерв)",
-          "gpt-5.4-thinking": "GPT-5.4 (Предыдущее поколение · среднее рассуждение)",
-          "gpt-5.2": "GPT-5.2 (Прежняя)",
-          "gpt-5.2-thinking": "GPT-5.2 (Прежняя · среднее рассуждение)",
-          "gpt-5": "GPT-5 (Прежняя)",
-          "gpt-5-mini": "GPT-5 mini (Прежняя)",
-          "gpt-5-nano": "GPT-5 nano (Прежняя)"
+          "gpt-6.1-terra": "GPT-6.1 Terra (Рекомендуется · оптимальная)",
+          "gpt-6-luna": "GPT-6 Luna (Быстрая · экономичная)",
+          "gpt-6.2-sol": "GPT-6.2 Sol (Макс. качество · сложные промпты)"
         },
         mainPromptLabel: "Основной промпт",
         mainPromptPlaceholder: "Инструкция маркетолога...",
