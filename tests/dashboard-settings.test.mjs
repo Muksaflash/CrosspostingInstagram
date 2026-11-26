@@ -459,6 +459,118 @@ test('legacy Cloudinary settings are never returned or rewritten, and Instagram 
   });
 });
 
+test('saveUserSetting(INSTAGRAM_URL) resets autopost watermarks only when AUTO_POST_ENABLED is true and URL actually changed', async () => {
+  const email = 'fixture@example.invalid';
+  const store = new Map();
+  let revalidatedPaths = [];
+  let autoAuditId = 0;
+
+  const makeDocRef = path => ({
+    path,
+    id: path.split('/').pop(),
+    collection: sub => makeCollectionRef(`${path}/${sub}`),
+    async get() {
+      const data = store.get(path);
+      return {
+        exists: data !== undefined,
+        data: () => (data === undefined ? undefined : structuredClone(data)),
+      };
+    },
+  });
+
+  const makeCollectionRef = prefix => ({
+    doc(id) {
+      const docId = id ?? `auto-${++autoAuditId}`;
+      return makeDocRef(`${prefix}/${docId}`);
+    },
+  });
+
+  const firestore = {
+    collection: name => makeCollectionRef(name),
+    batch() {
+      const ops = [];
+      return {
+        set(ref, data) {
+          ops.push(() => store.set(ref.path, structuredClone(data)));
+        },
+        async commit() {
+          for (const op of ops) op();
+        },
+      };
+    },
+  };
+
+  const actions = load('src/app/actions.ts', {
+    '@/auth': { auth: async () => ({ user: { email } }) },
+    '@/lib/firebase-admin': { firestore },
+    'firebase-admin/firestore': { FieldValue: { serverTimestamp: () => 'SERVER_TS' } },
+    'next/cache': { revalidatePath: path => { revalidatedPaths.push(path); } },
+    'next/headers': { headers: async () => new Headers() },
+  });
+
+  const settingsPrefix = `users/${email}/settings`;
+  const getSetting = key => store.get(`${settingsPrefix}/${key}`)?.value;
+
+  // 1. AUTO_POST_ENABLED === 'true' and URL changed -> resets all three watermark fields in the same batch
+  store.set(`${settingsPrefix}/INSTAGRAM_URL`, { value: 'https://www.instagram.com/old_account/' });
+  store.set(`${settingsPrefix}/AUTO_POST_ENABLED`, { value: 'true' });
+  store.set(`${settingsPrefix}/AUTO_POST_WATERMARK_AT`, { value: '1000' });
+  store.set(`${settingsPrefix}/AUTO_POST_ENABLED_AT`, { value: '1000' });
+  store.set(`${settingsPrefix}/AUTO_POST_ENABLED_SINCE`, { value: '1000' });
+
+  const beforeReset = Date.now();
+  await actions.saveUserSetting('INSTAGRAM_URL', 'https://www.instagram.com/new_account/');
+  const afterReset = Date.now();
+
+  assert.equal(getSetting('INSTAGRAM_URL'), 'https://www.instagram.com/new_account/');
+  for (const key of ['AUTO_POST_WATERMARK_AT', 'AUTO_POST_ENABLED_AT', 'AUTO_POST_ENABLED_SINCE']) {
+    const val = Number(getSetting(key));
+    assert.ok(val >= beforeReset && val <= afterReset, `Expected ${key} (${val}) within [${beforeReset}, ${afterReset}]`);
+  }
+  assert.equal(getSetting('AUTO_POST_WATERMARK_AT'), getSetting('AUTO_POST_ENABLED_AT'));
+  assert.equal(getSetting('AUTO_POST_WATERMARK_AT'), getSetting('AUTO_POST_ENABLED_SINCE'));
+  assert.deepEqual(revalidatedPaths, ['/']);
+
+  const auditEntries = Array.from(store.entries())
+    .filter(([path]) => path.startsWith(`users/${email}/settingAudit/`))
+    .map(([, data]) => data);
+  assert.ok(auditEntries.some(entry => entry.settingKey === 'INSTAGRAM_URL' && entry.autoPostWatermarkReset === true));
+  assert.ok(auditEntries.some(entry => entry.action === 'reset_auto_post_watermark_on_source_change'));
+
+  // 2. AUTO_POST_ENABLED === 'true' and URL did NOT change (case/whitespace only) -> does NOT reset
+  const fixedWatermark = '1234567890';
+  store.set(`${settingsPrefix}/AUTO_POST_WATERMARK_AT`, { value: fixedWatermark });
+  store.set(`${settingsPrefix}/AUTO_POST_ENABLED_AT`, { value: fixedWatermark });
+  store.set(`${settingsPrefix}/AUTO_POST_ENABLED_SINCE`, { value: fixedWatermark });
+
+  await actions.saveUserSetting('INSTAGRAM_URL', '  https://WWW.INSTAGRAM.COM/new_account/  ');
+  assert.equal(getSetting('AUTO_POST_WATERMARK_AT'), fixedWatermark);
+  assert.equal(getSetting('AUTO_POST_ENABLED_AT'), fixedWatermark);
+  assert.equal(getSetting('AUTO_POST_ENABLED_SINCE'), fixedWatermark);
+
+  // 3. AUTO_POST_ENABLED !== 'true' ('false' or missing) and URL changed -> does NOT reset
+  for (const disabledValue of ['false', undefined]) {
+    if (disabledValue === undefined) {
+      store.delete(`${settingsPrefix}/AUTO_POST_ENABLED`);
+    } else {
+      store.set(`${settingsPrefix}/AUTO_POST_ENABLED`, { value: disabledValue });
+    }
+    store.set(`${settingsPrefix}/AUTO_POST_WATERMARK_AT`, { value: fixedWatermark });
+    store.set(`${settingsPrefix}/AUTO_POST_ENABLED_AT`, { value: fixedWatermark });
+    store.set(`${settingsPrefix}/AUTO_POST_ENABLED_SINCE`, { value: fixedWatermark });
+
+    const nextUrl = disabledValue === 'false'
+      ? 'https://www.instagram.com/third_account/'
+      : 'https://www.instagram.com/fourth_account/';
+    await actions.saveUserSetting('INSTAGRAM_URL', nextUrl);
+
+    assert.equal(getSetting('INSTAGRAM_URL'), nextUrl);
+    assert.equal(getSetting('AUTO_POST_WATERMARK_AT'), fixedWatermark);
+    assert.equal(getSetting('AUTO_POST_ENABLED_AT'), fixedWatermark);
+    assert.equal(getSetting('AUTO_POST_ENABLED_SINCE'), fixedWatermark);
+  }
+});
+
 function openAdvancedSettings(app, idx = 0) {
   const tree = app.render();
   const gearButtons = findNodes(tree, node => node.type === 'button' && node.props.title === app.words.networkCard.settings);

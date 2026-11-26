@@ -1020,3 +1020,180 @@ test('Apify error and empty response do not write baseline or tracker; recovery 
   assert.equal(harness.trackerSet.has('NEW_AFTER'), true);
   assert.equal(harness.trackerSet.has('OLD_BEFORE'), false);
 });
+
+test('switching INSTAGRAM_URL with existing autoPostBaseline captures fresh baseline (0 old posts published) and publishes subsequent new post', async t => {
+  const enabledAt = Date.UTC(2026, 4, 10, 12, 0, 0);
+  const oldAccBase = makePost({
+    shortcode: 'OLD_ACC_BASE',
+    username: 'old_creator',
+    takenAt: (enabledAt - 2 * HOUR_MS) / 1000,
+  });
+  const newAccOld2d = makePost({
+    shortcode: 'NEW_ACC_OLD_2D',
+    username: 'new_creator',
+    takenAt: (enabledAt - 2 * DAY_MS) / 1000,
+  });
+  const newAccOld1h = makePost({
+    shortcode: 'NEW_ACC_OLD_1H',
+    username: 'new_creator',
+    takenAt: (enabledAt - HOUR_MS) / 1000,
+  });
+  const newAccFresh = makePost({
+    shortcode: 'NEW_ACC_FRESH',
+    username: 'new_creator',
+    takenAt: (enabledAt + 5 * MINUTE_MS) / 1000,
+  });
+
+  let currentFeed = [oldAccBase];
+  const logs = [];
+  t.mock.method(console, 'log', (...args) => {
+    logs.push(args.map(String).join(' '));
+  });
+
+  const harness = setupAutopostHarness({
+    enabledAt,
+    settings: {
+      INSTAGRAM_URL: 'https://www.instagram.com/old_creator/',
+    },
+    apifyHandler: async () => ({ posts: currentFeed }),
+  });
+
+  // Cycle 1: Old account creates baseline bound to old_creator
+  const r1 = await harness.runCron();
+  assert.equal(r1.status, 200);
+  assert.equal(r1.body.publishedPosts, 0);
+  const firstBaseline = harness.firestore.getRaw(`users/${harness.email}/cache/autoPostBaseline`);
+  assert.equal(firstBaseline.enabledAt, enabledAt);
+  assert.equal(firstBaseline.instagramSource, 'old_creator');
+  assert.deepEqual(firstBaseline.postKeys, ['OLD_ACC_BASE']);
+
+  // Switch INSTAGRAM_URL to new_creator (even without changing enabledAt watermark)
+  harness.setSetting('INSTAGRAM_URL', 'https://www.instagram.com/new_creator/');
+  currentFeed = [newAccOld1h, newAccOld2d];
+
+  // Cycle 2: Mismatching instagramSource forces fresh baseline capture (created: true), 0 old posts published
+  const r2 = await harness.runCron();
+  assert.equal(r2.status, 200);
+  assert.equal(r2.body.publishedPosts, 0);
+  assert.equal(r2.body.publishedAccounts, 0);
+  assert.equal(harness.state.createPublicationCalls.length, 0);
+
+  const secondBaseline = harness.firestore.getRaw(`users/${harness.email}/cache/autoPostBaseline`);
+  assert.equal(secondBaseline.enabledAt, enabledAt);
+  assert.equal(secondBaseline.instagramSource, 'new_creator');
+  assert.deepEqual([...secondBaseline.postKeys].sort(), ['NEW_ACC_OLD_1H', 'NEW_ACC_OLD_2D']);
+  assert.ok(
+    logs.some((line) => line.includes('baseline=2 created')),
+    'Expected fresh baseline creation log on source switch'
+  );
+
+  // Cycle 3: Subsequent new post on new_creator DOES publish!
+  currentFeed = [newAccFresh, newAccOld1h, newAccOld2d];
+  const r3 = await harness.runCron();
+  assert.equal(r3.status, 200);
+  assert.equal(r3.body.publishedPosts, 1);
+  assert.equal(r3.body.publishedAccounts, 2);
+  assert.equal(harness.state.createPublicationCalls.length, 2);
+  assert.ok(harness.state.createPublicationCalls.every((p) => p.details[0].content.includes('NEW_ACC_FRESH')));
+  assert.equal(harness.trackerSet.has('NEW_ACC_FRESH'), true);
+  assert.equal(harness.trackerSet.has('NEW_ACC_OLD_1H'), false);
+  assert.equal(harness.trackerSet.has('NEW_ACC_OLD_2D'), false);
+});
+
+test('switching INSTAGRAM_URL with watermark reset skips posts between old and new watermarks and publishes subsequent post', async t => {
+  const t1 = Date.UTC(2026, 4, 10, 12, 0, 0);
+  const oldAccPost = makePost({
+    shortcode: 'OLD_SRC_1',
+    username: 'source_one',
+    takenAt: (t1 + 5 * MINUTE_MS) / 1000,
+  });
+  const t2 = t1 + 4 * HOUR_MS;
+  const newAccPreSwitchPost = makePost({
+    shortcode: 'NEW_SRC_PRE_SWITCH',
+    username: 'source_two',
+    takenAt: (t1 + 2 * HOUR_MS) / 1000,
+  });
+  const newAccPostSwitchPost = makePost({
+    shortcode: 'NEW_SRC_AFTER_SWITCH',
+    username: 'source_two',
+    takenAt: (t2 + 5 * MINUTE_MS) / 1000,
+  });
+
+  let currentFeed = [oldAccPost];
+  const logs = [];
+  t.mock.method(console, 'log', (...args) => {
+    logs.push(args.map(String).join(' '));
+  });
+
+  const harness = setupAutopostHarness({
+    enabledAt: t1,
+    settings: {
+      INSTAGRAM_URL: 'https://www.instagram.com/source_one/',
+    },
+    apifyHandler: async () => ({ posts: currentFeed }),
+  });
+
+  // Cycle 1: Old account publishes OLD_SRC_1
+  const r1 = await harness.runCron();
+  assert.equal(r1.body.publishedPosts, 1);
+  assert.equal(harness.state.createPublicationCalls.length, 2);
+
+  // Switch INSTAGRAM_URL and watermark at T2 (as saveUserSetting does)
+  harness.setSetting('INSTAGRAM_URL', 'https://www.instagram.com/source_two/');
+  harness.setSetting('AUTO_POST_WATERMARK_AT', String(t2));
+  harness.setSetting('AUTO_POST_ENABLED_AT', String(t2));
+  harness.setSetting('AUTO_POST_ENABLED_SINCE', String(t2));
+  currentFeed = [newAccPreSwitchPost];
+
+  // Cycle 2: Captures fresh baseline for source_two; pre-switch post (even > t1) is NOT published
+  const r2 = await harness.runCron();
+  assert.equal(r2.body.publishedPosts, 0);
+  assert.equal(harness.state.createPublicationCalls.length, 2);
+  const baselineDoc = harness.firestore.getRaw(`users/${harness.email}/cache/autoPostBaseline`);
+  assert.equal(baselineDoc.enabledAt, t2);
+  assert.equal(baselineDoc.instagramSource, 'source_two');
+  assert.deepEqual(baselineDoc.postKeys, ['NEW_SRC_PRE_SWITCH']);
+  assert.ok(logs.some((line) => line.includes('baseline=1 created')));
+
+  // Cycle 3: New post after switch on source_two publishes once per network
+  currentFeed = [newAccPostSwitchPost, newAccPreSwitchPost];
+  const r3 = await harness.runCron();
+  assert.equal(r3.body.publishedPosts, 1);
+  assert.equal(r3.body.publishedAccounts, 2);
+  assert.equal(harness.state.createPublicationCalls.length, 4);
+  const recentCalls = harness.state.createPublicationCalls.slice(2);
+  assert.ok(recentCalls.every((p) => p.details[0].content.includes('NEW_SRC_AFTER_SWITCH')));
+});
+
+test('legacy autoPostBaseline without instagramSource remains backwards-compatible', async () => {
+  const enabledAt = Date.UTC(2026, 4, 10, 12, 0, 0);
+  const oldBasePost = makePost({
+    shortcode: 'LEGACY_BASE_1',
+    takenAt: (enabledAt - 2 * HOUR_MS) / 1000,
+  });
+  const freshPost = makePost({
+    shortcode: 'LEGACY_FRESH_1',
+    takenAt: (enabledAt + 5 * MINUTE_MS) / 1000,
+  });
+
+  const harness = setupAutopostHarness({
+    enabledAt,
+    apifyHandler: async () => ({ posts: [freshPost, oldBasePost] }),
+  });
+
+  // Pre-seed legacy baseline doc without instagramSource
+  harness.firestore.setRaw(`users/${harness.email}/cache/autoPostBaseline`, {
+    enabledAt,
+    postKeys: ['LEGACY_BASE_1'],
+    createdAt: enabledAt - HOUR_MS,
+    updatedAt: enabledAt - HOUR_MS,
+  });
+
+  const res = await harness.runCron();
+  assert.equal(res.status, 200);
+  assert.equal(res.body.publishedPosts, 1);
+  assert.equal(res.body.publishedAccounts, 2);
+  assert.equal(harness.state.createPublicationCalls.length, 2);
+  assert.ok(harness.state.createPublicationCalls.every((p) => p.details[0].content.includes('LEGACY_FRESH_1')));
+  assert.equal(harness.trackerSet.has('LEGACY_BASE_1'), false);
+});

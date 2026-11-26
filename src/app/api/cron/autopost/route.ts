@@ -110,10 +110,47 @@ function getAutoPostWatermark(settings: Record<string, string>): number | null {
   return Number.isFinite(value) && value > 0 ? value : null;
 }
 
+const INSTAGRAM_RESERVED_PATHS = new Set([
+  "p",
+  "reel",
+  "reels",
+  "tv",
+  "stories",
+  "explore",
+]);
+
+function normalizeInstagramSource(instagramUrl: string): string {
+  const trimmed = String(instagramUrl || "").trim().toLowerCase();
+  if (!trimmed) return "";
+
+  const withoutAt = trimmed.replace(/^@+/, "");
+  if (withoutAt.includes("instagram.com") || /^https?:\/\//i.test(withoutAt)) {
+    try {
+      const parsed = new URL(
+        /^https?:\/\//i.test(withoutAt) ? withoutAt : `https://${withoutAt}`
+      );
+      const host = parsed.hostname.toLowerCase();
+      if (host === "instagram.com" || host.endsWith(".instagram.com")) {
+        const firstSegment = parsed.pathname.split("/").filter(Boolean)[0] || "";
+        if (firstSegment && !INSTAGRAM_RESERVED_PATHS.has(firstSegment)) {
+          return firstSegment;
+        }
+      }
+    } catch {
+      // Fall back to trimmed lowercased URL below.
+    }
+  } else if (/^[a-z0-9._]+$/i.test(withoutAt)) {
+    return withoutAt;
+  }
+
+  return trimmed;
+}
+
 async function getOrCreateAutoPostBaseline(
   email: string,
   enabledAtTime: number,
-  fetchedPosts: InstagramPost[]
+  fetchedPosts: InstagramPost[],
+  instagramSource: string
 ): Promise<AutoPostBaseline> {
   const docRef = firestore
     .collection("users")
@@ -125,19 +162,27 @@ async function getOrCreateAutoPostBaseline(
     const doc = await docRef.get();
     const data = doc.exists ? doc.data() : null;
     const storedEnabledAt = Number(data?.enabledAt || 0);
+    const storedInstagramSource =
+      typeof data?.instagramSource === "string"
+        ? normalizeInstagramSource(data.instagramSource)
+        : "";
     const storedPostKeys = Array.isArray(data?.postKeys) ? data.postKeys : [];
+    const sourceMatches =
+      !storedInstagramSource || storedInstagramSource === instagramSource;
 
-    if (doc.exists && storedEnabledAt === enabledAtTime) {
+    if (doc.exists && storedEnabledAt === enabledAtTime && sourceMatches) {
       return { postKeys: new Set(storedPostKeys.map(String)), created: false };
     }
 
     const baselineKeys = computeBaselinePostKeys(fetchedPosts, enabledAtTime);
+    const now = Date.now();
 
     await docRef.set({
       enabledAt: enabledAtTime,
+      instagramSource,
       postKeys: baselineKeys.slice(0, 100),
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
+      createdAt: now,
+      updatedAt: now,
     });
 
     return { postKeys: new Set(baselineKeys), created: true };
@@ -348,7 +393,13 @@ export async function GET(req: Request) {
 
       // Filter eligible posts
       const trackers = await getAutoPostedTracker(email);
-      const baseline = await getOrCreateAutoPostBaseline(email, enabledAtTime, fetchedPosts);
+      const instagramSource = normalizeInstagramSource(instagramUrl);
+      const baseline = await getOrCreateAutoPostBaseline(
+        email,
+        enabledAtTime,
+        fetchedPosts,
+        instagramSource
+      );
       const eligiblePosts = fetchedPosts.filter((post: InstagramPost) =>
         isPostEligible(post, enabledAtTime, trackers, baseline.postKeys)
       );

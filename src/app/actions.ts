@@ -243,17 +243,38 @@ export async function saveUserSetting(key: string, value: string) {
   if (isRetiredSetting(key)) throw new Error("SETTING_REMOVED");
 
   try {
-    const settingRef = firestore
+    const settingsRef = firestore
       .collection("users")
       .doc(userDataKey)
-      .collection("settings")
-      .doc(key);
+      .collection("settings");
+    const settingRef = settingsRef.doc(key);
     const previous = await settingRef.get();
     const previousValue = previous.exists ? previous.data()?.value : "";
+    const normalizedPrevious = String(previousValue || "").trim().toLowerCase();
+    const normalizedNext = String(value || "").trim().toLowerCase();
+
+    let shouldResetAutoPostWatermark = false;
+    if (key === "INSTAGRAM_URL" && normalizedPrevious !== normalizedNext) {
+      const autoPostEnabledDoc = await settingsRef.doc("AUTO_POST_ENABLED").get();
+      const autoPostEnabledValue = autoPostEnabledDoc.exists
+        ? String(autoPostEnabledDoc.data()?.value || "").trim().toLowerCase()
+        : "";
+      shouldResetAutoPostWatermark = autoPostEnabledValue === "true";
+    }
+
+    const now = Date.now();
+    const nowStr = String(now);
     const auditData = await getActorAuditData();
     const batch = firestore.batch();
 
     batch.set(settingRef, { value });
+    if (shouldResetAutoPostWatermark) {
+      batch.set(settingsRef.doc("AUTO_POST_WATERMARK_AT"), { value: nowStr });
+      // Legacy field kept in sync so an old revision/rollback still behaves safely.
+      batch.set(settingsRef.doc("AUTO_POST_ENABLED_AT"), { value: nowStr });
+      batch.set(settingsRef.doc("AUTO_POST_ENABLED_SINCE"), { value: nowStr });
+    }
+
     batch.set(
       firestore
         .collection("users")
@@ -265,11 +286,42 @@ export async function saveUserSetting(key: string, value: string) {
         action: "save_setting",
         previousValue: summarizeSettingValue(key, previousValue),
         newValue: summarizeSettingValue(key, value),
+        ...(shouldResetAutoPostWatermark
+          ? {
+              autoPostWatermarkReset: true,
+              autoPostWatermarkAt: nowStr,
+            }
+          : {}),
         changedAt: FieldValue.serverTimestamp(),
-        changedAtMs: Date.now(),
+        changedAtMs: now,
         ...auditData,
       }
     );
+
+    if (shouldResetAutoPostWatermark) {
+      batch.set(
+        firestore
+          .collection("users")
+          .doc(userDataKey)
+          .collection("settingAudit")
+          .doc(),
+        {
+          settingKey: "AUTO_POST_WATERMARK_AT",
+          action: "reset_auto_post_watermark_on_source_change",
+          reason: "instagram_url_changed",
+          previousInstagramUrl: summarizeSettingValue("INSTAGRAM_URL", previousValue),
+          newInstagramUrl: summarizeSettingValue("INSTAGRAM_URL", value),
+          newValues: {
+            AUTO_POST_WATERMARK_AT: summarizeSettingValue("AUTO_POST_WATERMARK_AT", nowStr),
+            AUTO_POST_ENABLED_AT: summarizeSettingValue("AUTO_POST_ENABLED_AT", nowStr),
+            AUTO_POST_ENABLED_SINCE: summarizeSettingValue("AUTO_POST_ENABLED_SINCE", nowStr),
+          },
+          changedAt: FieldValue.serverTimestamp(),
+          changedAtMs: now,
+          ...auditData,
+        }
+      );
+    }
 
     await batch.commit();
 
