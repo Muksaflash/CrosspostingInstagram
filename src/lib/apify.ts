@@ -7,7 +7,11 @@ import { getBestVideoUrl, type InstagramPost } from '@/lib/instagram';
 
 const APIFY_API_BASE = 'https://api.apify.com/v2';
 const APIFY_INSTAGRAM_ACTOR = 'apify~instagram-scraper';
-const APIFY_WINDOW_LIMIT = 12;
+/**
+ * Maximum recent profile posts fetched per feed check ("Fetch Latest" / hourly autopost).
+ * 6 slots cover up to 3 Instagram pinned posts plus 3 fresh slots so older pinned posts never hide new ones.
+ */
+export const APIFY_WINDOW_LIMIT = 6;
 const APIFY_MAX_JSON_BYTES = 4 * 1024 * 1024;
 const APIFY_DEFAULT_TIMEOUT_SEC = 90;
 const APIFY_MAX_CHARGE_USD = '0.10';
@@ -55,6 +59,8 @@ export interface ApifyQuota {
   estimatedPostsRemaining: number;
   estimatedFeedChecksRemaining: number;
   postsPerFeedCheck: number;
+  estimatedRemainingChecks: number | null;
+  windowLimit: number;
   planLabel: string;
   refreshDate: string | null;
 }
@@ -410,6 +416,7 @@ async function runApifyInstagramActor(
   return itemsRes.data;
 }
 
+/** Fetches up to APIFY_WINDOW_LIMIT (6: 3 pinned + 3 fresh slots) recent posts from an Instagram profile. */
 export async function getRecentInstagramPostsViaApify(
   instagramUrl: string,
   apifyToken: string,
@@ -709,6 +716,16 @@ function parseActorPricing(actorPayload?: ApifyActorResponse | null): ActorPrici
   return { tierPrices, minimalMaxTotalChargeUsd };
 }
 
+function computeEstimatedRemainingChecks(
+  estimatedRemainingPosts: number | null,
+  windowLimit: number = APIFY_WINDOW_LIMIT
+): number | null {
+  if (estimatedRemainingPosts === null || !Number.isFinite(estimatedRemainingPosts)) {
+    return null;
+  }
+  return Math.floor(estimatedRemainingPosts / windowLimit);
+}
+
 /** Fetches Apify monthly credit usage and converts remaining USD budget into estimated Instagram posts and feed checks. */
 export async function getApifyQuota(
   apifyToken: string,
@@ -784,8 +801,10 @@ export async function getApifyQuota(
   const usedUsd = Math.max(0, Number(currentMonthlyUsageRaw) || 0);
   const remainingUsd = Math.max(0, Number((limitUsd - usedUsd).toFixed(6)));
   const estimatedPostsRemaining = pricePerPostUsd > 0 ? Math.floor(remainingUsd / pricePerPostUsd) : 0;
-  const postsPerFeedCheck = APIFY_WINDOW_LIMIT;
-  const estimatedFeedChecksRemaining = Math.floor(estimatedPostsRemaining / postsPerFeedCheck);
+  const windowLimit = APIFY_WINDOW_LIMIT;
+  const postsPerFeedCheck = windowLimit;
+  const estimatedRemainingChecks = computeEstimatedRemainingChecks(estimatedPostsRemaining, windowLimit);
+  const estimatedFeedChecksRemaining = estimatedRemainingChecks ?? 0;
   const refreshDate = formatApifyRefreshDate(limitsData.monthlyUsageCycle?.endAt);
 
   return {
@@ -796,6 +815,8 @@ export async function getApifyQuota(
     estimatedPostsRemaining,
     estimatedFeedChecksRemaining,
     postsPerFeedCheck,
+    estimatedRemainingChecks,
+    windowLimit,
     planLabel,
     refreshDate,
   };

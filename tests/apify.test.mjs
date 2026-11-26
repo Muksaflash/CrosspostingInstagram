@@ -120,9 +120,16 @@ test('getLatestInstagramPostViaApify polls run, ignores older pinned post, and m
     wait: async () => {},
   });
 
+  assert.equal(apify.APIFY_WINDOW_LIMIT, 6);
   assert.equal(calls.length, 3);
+  assert.match(calls[0].url, /maxItems=6/);
   assert.match(calls[0].url, /maxTotalChargeUsd=0\.10/);
   assert.equal(calls[0].headers.Authorization, 'Bearer apify_token_test');
+  assert.deepEqual(JSON.parse(calls[0].body), {
+    directUrls: ['https://www.instagram.com/zhiphotos/'],
+    resultsType: 'posts',
+    resultsLimit: 6,
+  });
 
   assert.equal(posts.length, 3);
   assert.equal(posts[0].shortcode, 'DeP9Q54oQH8');
@@ -182,7 +189,7 @@ function makeQuotaFetch({ limits, me, actor }) {
   return { fetchImpl, calls };
 }
 
-test('getApifyQuota computes Free $5 full credits (~1851 posts, ~154 feed checks)', async () => {
+test('getApifyQuota computes Free $5 full credits (~1851 posts, ~308 feed checks with windowLimit=6)', async () => {
   const { fetchImpl, calls } = makeQuotaFetch({
     limits: new Response(
       JSON.stringify({
@@ -220,8 +227,10 @@ test('getApifyQuota computes Free $5 full credits (~1851 posts, ~154 feed checks
     remainingUsd: 5,
     pricePerPostUsd: 0.0027,
     estimatedPostsRemaining: 1851,
-    estimatedFeedChecksRemaining: 154,
-    postsPerFeedCheck: 12,
+    estimatedFeedChecksRemaining: 308,
+    postsPerFeedCheck: 6,
+    estimatedRemainingChecks: 308,
+    windowLimit: 6,
     planLabel: 'FREE',
     refreshDate: '01.12',
   });
@@ -253,7 +262,10 @@ test('getApifyQuota handles partial usage and hard cap lower than plan credits',
   assert.equal(partial.limitUsd, 5);
   assert.equal(partial.remainingUsd, 4.25);
   assert.equal(partial.estimatedPostsRemaining, 1574);
-  assert.equal(partial.estimatedFeedChecksRemaining, 131);
+  assert.equal(partial.estimatedFeedChecksRemaining, 262);
+  assert.equal(partial.estimatedRemainingChecks, 262);
+  assert.equal(partial.windowLimit, 6);
+  assert.equal(partial.postsPerFeedCheck, 6);
   assert.equal(partial.refreshDate, '05.12');
 
   const cappedMock = makeQuotaFetch({
@@ -380,7 +392,9 @@ test('getApifyQuota handles exhausted credits and soft fallbacks when /users/me 
     pricePerPostUsd: 0.0027,
     estimatedPostsRemaining: 0,
     estimatedFeedChecksRemaining: 0,
-    postsPerFeedCheck: 12,
+    postsPerFeedCheck: 6,
+    estimatedRemainingChecks: 0,
+    windowLimit: 6,
     planLabel: 'Free',
     refreshDate: null,
   });

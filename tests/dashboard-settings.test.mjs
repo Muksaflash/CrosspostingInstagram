@@ -387,8 +387,10 @@ test('legacy Cloudinary settings are never returned or rewritten, and Instagram 
     remainingUsd: 4.25,
     pricePerPostUsd: 0.0027,
     estimatedPostsRemaining: 1574,
-    estimatedFeedChecksRemaining: 131,
-    postsPerFeedCheck: 12,
+    estimatedFeedChecksRemaining: 262,
+    postsPerFeedCheck: 6,
+    estimatedRemainingChecks: 262,
+    windowLimit: 6,
     planLabel: 'FREE',
     refreshDate: '01.12',
   };
@@ -748,13 +750,15 @@ test('network card renders platform label above editable account name input', ()
 
 test('QuotaWidget renders Apify collapsed badge and expanded details in RU and EN without breaking RapidAPI', async () => {
   const apifyQuota = {
-    usedUsd: 0.75,
+    usedUsd: 0,
     limitUsd: 5,
-    remainingUsd: 4.25,
+    remainingUsd: 5,
     pricePerPostUsd: 0.0027,
-    estimatedPostsRemaining: 1574,
-    estimatedFeedChecksRemaining: 131,
-    postsPerFeedCheck: 12,
+    estimatedPostsRemaining: 1851,
+    estimatedFeedChecksRemaining: 308,
+    postsPerFeedCheck: 6,
+    estimatedRemainingChecks: 308,
+    windowLimit: 6,
     planLabel: 'FREE',
     refreshDate: '01.12',
   };
@@ -778,7 +782,11 @@ test('QuotaWidget renders Apify collapsed badge and expanded details in RU and E
     const collapsed = renderQuotaWidget(app.render());
     const collapsedText = textOf(collapsed);
     assert.ok(collapsedText.includes(app.words.limitsAndQuotas));
-    assert.ok(collapsedText.includes(`Apify: ~1574 ${app.words.apifyPostsShort} ($4.25)`));
+    if (language === 'ru') {
+      assert.ok(collapsedText.includes('Apify: По ссылке ~1 851 · Автопостинг / «Последний» ~308 ($5.00)'));
+    } else {
+      assert.ok(collapsedText.includes('Apify: By link ~1,851 · Autopost / "Fetch Latest" ~308 ($5.00)'));
+    }
 
     const [toggleHeader] = findNodes(
       collapsed,
@@ -790,14 +798,36 @@ test('QuotaWidget renders Apify collapsed badge and expanded details in RU and E
     const expanded = renderQuotaWidget(app.render());
     const expandedText = textOf(expanded);
     assert.ok(expandedText.includes('Apify (Instagram)'));
-    assert.ok(expandedText.includes('1574'));
-    assert.ok(expandedText.includes('$4.25 / $5.00'));
-    assert.ok(expandedText.includes('$0.75'));
+    if (language === 'ru') {
+      assert.ok(expandedText.includes('По ссылке: ~1 851 (1 пост)'));
+      assert.ok(expandedText.includes('Автопостинг / «Последний»: ~308 (по 6 постов)'));
+      assert.ok(expandedText.includes('Кредиты: $5.00 / $5.00 осталось (использовано $0.00)'));
+    } else {
+      assert.ok(expandedText.includes('By link: ~1,851 (1 post)'));
+      assert.ok(expandedText.includes('Autopost / "Fetch Latest": ~308 (6 posts)'));
+      assert.ok(expandedText.includes('Credits: $5.00 / $5.00 remaining ($0.00 used)'));
+    }
+    assert.ok(expandedText.includes('$5.00 / $5.00'));
     assert.ok(expandedText.includes('$0.0027/'));
-    assert.ok(expandedText.includes('~131'));
-    assert.ok(expandedText.includes('12'));
     assert.ok(expandedText.includes(`${app.words.willUpdate} 01.12`));
   }
+
+  // Verify windowLimit drives the rendered count dynamically (never hardcoded to 6 in UI)
+  const customWindowApp = harness('en', {
+    quotas: {
+      instagram: null,
+      instagramRefreshDate: null,
+      apify: { ...apifyQuota, windowLimit: 8, estimatedRemainingChecks: 231, postsPerFeedCheck: 8, estimatedFeedChecksRemaining: 231 },
+    },
+  });
+  customWindowApp.render();
+  customWindowApp.flushEffects();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const customCollapsed = renderQuotaWidget(customWindowApp.render());
+  assert.ok(textOf(customCollapsed).includes('~231 ($5.00)'));
+  findNodes(customCollapsed, node => typeof node.props.onClick === 'function' && textOf(node).includes(customWindowApp.words.limitsAndQuotas))[0].props.onClick();
+  const customExpanded = renderQuotaWidget(customWindowApp.render());
+  assert.ok(textOf(customExpanded).includes('Autopost / "Fetch Latest": ~231 (8 posts)'));
 
   const rapidApp = harness('en', {
     quotas: { instagram: { limit: 1000, remaining: 42 }, instagramRefreshDate: '15.01', apify: null },
@@ -928,8 +958,10 @@ test('Dashboard tooltips, prompt badges, and QuotaWidget refresh title respect R
     remainingUsd: 4.5,
     pricePerPostUsd: 0.0027,
     estimatedPostsRemaining: 1666,
-    estimatedFeedChecksRemaining: 138,
-    postsPerFeedCheck: 12,
+    estimatedFeedChecksRemaining: 277,
+    postsPerFeedCheck: 6,
+    estimatedRemainingChecks: 277,
+    windowLimit: 6,
     planLabel: 'FREE',
     refreshDate: '01.12',
   };
