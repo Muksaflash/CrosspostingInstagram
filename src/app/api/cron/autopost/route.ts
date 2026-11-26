@@ -26,6 +26,7 @@ import {
   isPinterestNetwork,
   isTikTokNetwork,
   matchesContentFilter,
+  resolveEffectivePublicationType,
   shouldUseSlideshow,
 } from "@/lib/publishingRules";
 import {
@@ -645,7 +646,11 @@ export async function GET(req: Request) {
                 );
               }
 
-              const pubType = Number(pubSettings.publicationType || 1);
+              const pubType = resolveEffectivePublicationType(
+                media,
+                useSlideshow,
+                pubSettings.publicationType
+              );
               const detail: Record<string, unknown> = {
                 account_id: candidate.accountIdValue,
                 publication_type: pubType,

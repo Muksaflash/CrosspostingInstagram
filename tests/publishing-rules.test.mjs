@@ -259,6 +259,31 @@ test('shouldUseSlideshow covers auto, always, never, custom arrays, TikTok force
   }
 });
 
+test('resolveEffectivePublicationType falls back to regular post (1) when Clips/Shorts/Reels (4) receives non-single-video payload', () => {
+  // Non-video or multi-item payloads without slideshow must downgrade 4 -> 1
+  assert.equal(rules.resolveEffectivePublicationType(mediaSamples.single_image, false, 4), 1);
+  assert.equal(rules.resolveEffectivePublicationType(mediaSamples.carousel, false, 4), 1);
+  assert.equal(rules.resolveEffectivePublicationType(mediaSamples.video_carousel, false, 4), 1);
+  assert.equal(rules.resolveEffectivePublicationType(mediaSamples.mixed_carousel, false, 4), 1);
+  assert.equal(rules.resolveEffectivePublicationType(mediaSamples.single_image, false, '4'), 1);
+
+  // Slideshow converts non-single-video payloads into a single video file, keeping 4
+  assert.equal(rules.resolveEffectivePublicationType(mediaSamples.single_image, true, 4), 4);
+  assert.equal(rules.resolveEffectivePublicationType(mediaSamples.carousel, true, 4), 4);
+
+  // Single video keeps requested type (4 or 1)
+  assert.equal(rules.resolveEffectivePublicationType(mediaSamples.single_video, false, 4), 4);
+  assert.equal(rules.resolveEffectivePublicationType(mediaSamples.single_video, false, '4'), 4);
+  assert.equal(rules.resolveEffectivePublicationType(mediaSamples.single_video, false, 1), 1);
+
+  // Undefined, null, zero, or invalid values default to 1
+  assert.equal(rules.resolveEffectivePublicationType(mediaSamples.single_video, false, undefined), 1);
+  assert.equal(rules.resolveEffectivePublicationType(mediaSamples.single_video, false, null), 1);
+  assert.equal(rules.resolveEffectivePublicationType(mediaSamples.single_video, false, 0), 1);
+  assert.equal(rules.resolveEffectivePublicationType(mediaSamples.single_video, false, -1), 1);
+  assert.equal(rules.resolveEffectivePublicationType(mediaSamples.single_video, false, 'abc'), 1);
+});
+
 test('createSlideshowFile merges mixed PNG + MP4 (with 440Hz audio) + PNG via ffmpeg', async (t) => {
   if (!(await hasFfmpegToolchain())) {
     t.skip('ffmpeg or ffprobe is not available on this machine');

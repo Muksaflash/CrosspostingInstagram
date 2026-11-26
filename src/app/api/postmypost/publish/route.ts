@@ -9,6 +9,7 @@ import {
   isPinterestNetwork,
   isTikTokNetwork,
   matchesContentFilter,
+  resolveEffectivePublicationType,
   shouldUseSlideshow,
 } from "@/lib/publishingRules";
 import { prepareInstagramMediaForPublish, type PreparedInstagramMedia } from "@/lib/instagram";
@@ -437,7 +438,7 @@ export async function POST(req: Request) {
 
       accountIds.push(candidate.accountIdValue);
 
-      const pubType = Number(pubSettings.publicationType || 1);
+      const pubType = resolveEffectivePublicationType(media, useSlideshow, pubSettings.publicationType);
       const title = net.adaptedTitle || "";
       const content = net.adaptedText || originalCaption || "";
       

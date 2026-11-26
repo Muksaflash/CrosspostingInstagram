@@ -129,3 +129,19 @@ export function shouldUseSlideshow(
     (media.isSingleImage && modes.includes("single_image"))
   );
 }
+
+export function resolveEffectivePublicationType(
+  media: PostMediaClassification,
+  useSlideshow: boolean,
+  rawPublicationType?: number | string | null
+): number {
+  const parsed = Number(rawPublicationType || 1);
+  const requested = Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+  const isSingleVideoPayload = useSlideshow || media.isSingleVideo;
+
+  if (requested === 4 && !isSingleVideoPayload) {
+    return 1;
+  }
+
+  return requested;
+}
