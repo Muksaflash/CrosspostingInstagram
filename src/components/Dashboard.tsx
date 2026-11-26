@@ -164,7 +164,6 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
   const [autoPostEnabled, setAutoPostEnabled] = useState(false);
   const [autoPostEnabledSince, setAutoPostEnabledSince] = useState<string>("");
   const [autoPostSaving, setAutoPostSaving] = useState(false);
-  const [pinterestLink, setPinterestLink] = useState<string>("");
 
   const [quotas, setQuotas] = useState<Awaited<ReturnType<typeof getQuotas>> | null>(null);
   const [quotaLoading, setQuotaLoading] = useState(false);
@@ -172,7 +171,6 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
   const [apiKeys, setApiKeys] = useState({
     OPENAI_API_KEY: '',
     APIFY_TOKEN: '',
-    RAPIDAPI_KEY: '',
     POSTMYPOST_TOKEN: '',
     POSTMYPOST_PROJECT_ID: '',
     INSTAGRAM_URL: '',
@@ -248,7 +246,6 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
       setApiKeys({
         OPENAI_API_KEY: settings.OPENAI_API_KEY || '',
         APIFY_TOKEN: settings.APIFY_TOKEN || '',
-        RAPIDAPI_KEY: settings.RAPIDAPI_KEY || '',
         POSTMYPOST_TOKEN: settings.POSTMYPOST_TOKEN || '',
         POSTMYPOST_PROJECT_ID: settings.POSTMYPOST_PROJECT_ID || '',
         INSTAGRAM_URL: settings.INSTAGRAM_URL || '',
@@ -266,7 +263,6 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
         : !!settings.AUTO_POST_ENABLED_AT;
       setAutoPostEnabled(autoEnabled);
       setAutoPostEnabledSince(settings.AUTO_POST_ENABLED_SINCE || settings.AUTO_POST_ENABLED_AT || settings.AUTO_POST_WATERMARK_AT || '');
-      setPinterestLink(settings.PINTEREST_LINK || '');
       setSettingsStatus('ready');
     } catch {
       setSettingsStatus('error');
@@ -684,17 +680,6 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
       return;
     }
 
-    // Inject global Pinterest link as fallback for networks that don't have their own
-    const networksWithPinLink = enabledNetworks.map(net => {
-      if (pinterestLink && (net.platform || net.name).toLowerCase().includes('pinterest')) {
-        const ps = net.publishingSettings || {};
-        if (!ps.pinterestLink) {
-          return { ...net, publishingSettings: { ...ps, pinterestLink } };
-        }
-      }
-      return net;
-    });
-
     const newNetworks = [...networks];
     enabledNetworks.forEach(net => {
       const idx = newNetworks.findIndex(n => n === net);
@@ -709,7 +694,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            networks: networksWithPinLink,
+            networks: enabledNetworks,
             mediaUrls: post.mediaUrls,
             mediaAudioUrls: post.mediaAudioUrls,
             originalCaption: post.caption,
@@ -913,14 +898,7 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
     newNetworks[index].status = 'publishing';
     setNetworks(newNetworks);
 
-    // Inject global Pinterest link as fallback
-    let netToPublish = networks[index];
-    if (pinterestLink && (netToPublish.platform || netToPublish.name).toLowerCase().includes('pinterest')) {
-      const ps = netToPublish.publishingSettings || {};
-      if (!ps.pinterestLink) {
-        netToPublish = { ...netToPublish, publishingSettings: { ...ps, pinterestLink } };
-      }
-    }
+    const netToPublish = networks[index];
 
     try {
       const sendPublishSingleRequest = async (forceDuplicate = false, forceAttemptId?: string): Promise<PublishResponseBody> => {
@@ -1130,7 +1108,6 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
                 { id: 'OPENAI_MODEL', label: 'OpenAI Model', type: 'select' },
                 { id: 'OPENAI_API_KEY', label: 'OpenAI API Key', placeholder: 'sk-proj-...' },
                 { id: 'APIFY_TOKEN', label: 'Apify Token (Instagram)', placeholder: 'apify_api_...' },
-                  { id: 'RAPIDAPI_KEY', label: 'RapidAPI Key (Instagram Data)', placeholder: '...' },
                 { id: 'POSTMYPOST_TOKEN', label: 'PostMyPost Token (Bearer Auth)', placeholder: '...' },
                 { id: 'POSTMYPOST_PROJECT_ID', label: 'PostMyPost Project ID', placeholder: '331831' },
                 { id: 'INSTAGRAM_URL', label: 'Source Instagram Account URL', placeholder: 'https://instagram.com/username' },
@@ -1416,31 +1393,6 @@ export default function Dashboard({ initialNetworks, initialPost }: { initialNet
                     />
                     <div className="w-11 h-6 bg-gray-300 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-blue-400 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white dark:bg-zinc-700 after:border-gray-300 dark:border-zinc-600 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
                   </label>
-                </div>
-
-                {/* Global Pinterest Link */}
-                <div className="rounded-xl bg-gradient-to-r from-red-50 to-pink-50 border border-red-100 p-5 shadow-sm dark:from-zinc-900 dark:to-zinc-800 dark:border-zinc-700">
-                  <div className="flex items-center gap-2 mb-2">
-                    <span className="text-lg">📌</span>
-                    <span className="font-semibold text-gray-800 dark:text-gray-200">{t('dashboard', 'pinterestLink.title')}</span>
-                  </div>
-                  <div className="flex flex-col gap-2 sm:flex-row">
-                    <input
-                      type="url"
-                      value={pinterestLink}
-                      onChange={(e) => setPinterestLink(e.target.value)}
-                      placeholder="https://mysite.com/course"
-                      className="min-w-0 flex-1 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 placeholder:text-gray-400 focus:border-red-400 focus:outline-none dark:border-zinc-600 dark:bg-zinc-900 dark:text-gray-100 dark:placeholder:text-gray-500"
-                    />
-                    <button
-                      onClick={() => handleSaveKey('PINTEREST_LINK', pinterestLink)}
-                      className="rounded-lg bg-red-600 px-4 py-2 text-white text-sm font-medium hover:bg-red-700 transition-colors flex items-center justify-center gap-1.5"
-                    >
-                      <Save className="w-3.5 h-3.5" />
-                      {t('dashboard', 'pinterestLink.save')}
-                    </button>
-                  </div>
-                  <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">{t('dashboard', 'pinterestLink.desc')}</p>
                 </div>
 
                 <div className="rounded-xl bg-white dark:bg-zinc-900 p-6 shadow-sm">

@@ -234,10 +234,40 @@ test('RU and EN settings render only the remaining integration fields', async ()
     const tree = await openModelSettings(app);
     const labels = findNodes(tree, node => node.type === 'label').map(node => node.props.children);
     const fields = app.words.settingsText.fields;
-    const integrations = ['OPENAI_MODEL', 'OPENAI_API_KEY', 'APIFY_TOKEN', 'RAPIDAPI_KEY',
+    const integrations = ['OPENAI_MODEL', 'OPENAI_API_KEY', 'APIFY_TOKEN',
       'POSTMYPOST_TOKEN', 'POSTMYPOST_PROJECT_ID', 'INSTAGRAM_URL'];
+    assert.ok(!Object.hasOwn(fields, 'RAPIDAPI_KEY'));
     assert.deepEqual(Object.keys(fields), integrations);
     assert.deepEqual(labels, integrations.map(key => fields[key].label));
+    assert.ok(!textOf(tree).includes('RapidAPI'));
+  }
+});
+
+test('main Dashboard omits global Pinterest Link card while Pinterest Advanced Settings modal keeps PIN link input', async () => {
+  for (const language of ['ru', 'en']) {
+    const app = harness(language, {
+      initialNetworks: [{ name: 'Pinterest Main', platform: 'pinterest', pmpChannelId: 7, enabled: true, prompt: 'p' }],
+    });
+    app.render();
+    app.flushEffects();
+    app.reads[0].resolve({ OPENAI_MODEL: savedModel, PINTEREST_LINK: 'https://legacy.example/pin' });
+    await app.reads[0].promise;
+
+    const dashboardTree = app.render();
+    const dashboardText = textOf(dashboardTree);
+    assert.ok(!Object.hasOwn(app.words, 'pinterestLink'));
+    assert.ok(!dashboardText.includes('Link for Pinterest'));
+    assert.ok(!dashboardText.includes('Ссылка для Pinterest'));
+    assert.ok(!dashboardText.includes('📌'));
+    assert.ok(!dashboardText.includes('https://legacy.example/pin'));
+    assert.equal(findNodes(dashboardTree, node => node.type === 'input' && node.props.type === 'url').length, 0);
+
+    const modal = openAdvancedSettings(app, 0);
+    const pinterestLabels = findNodes(modal, node => node.type === 'label' && textOf(node) === app.words.modals.pinterestPinLink);
+    assert.equal(pinterestLabels.length, 1);
+    const pinInputs = findNodes(modal, node => node.type === 'input' && node.props.type === 'url');
+    assert.equal(pinInputs.length, 1);
+    assert.ok(textOf(modal).includes(app.words.modals.pinterestPinLinkDesc));
   }
 });
 

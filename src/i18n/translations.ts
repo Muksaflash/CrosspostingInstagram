@@ -32,7 +32,6 @@ export const translations = {
           OPENAI_MODEL: { label: "OpenAI Model" },
           OPENAI_API_KEY: { label: "OpenAI API Key", placeholder: "sk-proj-..." },
           APIFY_TOKEN: { label: "Apify Token (Instagram — primary)", placeholder: "apify_api_..." },
-          RAPIDAPI_KEY: { label: "RapidAPI Key (Legacy fallback if Apify is empty)", placeholder: "..." },
           POSTMYPOST_TOKEN: { label: "PostMyPost Token (Bearer Auth)", placeholder: "..." },
           POSTMYPOST_PROJECT_ID: { label: "PostMyPost Project ID", placeholder: "331831" },
           INSTAGRAM_URL: { label: "Source Instagram Account URL", placeholder: "https://instagram.com/username" },
@@ -88,11 +87,6 @@ export const translations = {
         enabledSince: "Enabled since",
         saving: "Saving changes...",
         saveError: "Could not save automatic publishing settings. Please try again."
-      },
-      pinterestLink: {
-        title: "Link for Pinterest",
-        save: "Save",
-        desc: "This link will be added to all Pinterest pins (if the account doesn't have its own link)."
       },
       socialNetworks: {
         title: "Social Networks",
@@ -232,7 +226,6 @@ export const translations = {
           OPENAI_MODEL: { label: "Модель OpenAI" },
           OPENAI_API_KEY: { label: "OpenAI API Ключ", placeholder: "sk-proj-..." },
           APIFY_TOKEN: { label: "Токен Apify (Instagram — основной)", placeholder: "apify_api_..." },
-          RAPIDAPI_KEY: { label: "RapidAPI Ключ (резерв, если не задан Apify)", placeholder: "..." },
           POSTMYPOST_TOKEN: { label: "PostMyPost Токен (Bearer Auth)", placeholder: "..." },
           POSTMYPOST_PROJECT_ID: { label: "PostMyPost ID Проекта", placeholder: "331831" },
           INSTAGRAM_URL: { label: "Ссылка на Instagram аккаунт источник", placeholder: "https://instagram.com/username" },
@@ -288,11 +281,6 @@ export const translations = {
         enabledSince: "Включено с",
         saving: "Сохраняем изменения...",
         saveError: "Не удалось сохранить настройки автоматической выкладки. Попробуйте ещё раз."
-      },
-      pinterestLink: {
-        title: "Ссылка для Pinterest",
-        save: "Сохранить",
-        desc: "Эта ссылка будет добавлена ко всем пинам Pinterest (если у аккаунта нет своей ссылки)."
       },
       socialNetworks: {
         title: "Социальные сети",
