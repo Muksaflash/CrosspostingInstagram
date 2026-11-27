@@ -7,6 +7,7 @@ type DownloadedMedia = {
   filePath: string;
   type: 'video' | 'image';
   index: number;
+  isTempFile: boolean;
 };
 
 type MediaInfo = {
@@ -14,6 +15,11 @@ type MediaInfo = {
   height: number;
   duration: number;
   hasAudio: boolean;
+};
+
+export type SlideshowDimensions = {
+  width: number;
+  height: number;
 };
 
 export type SlideshowFile = {
@@ -25,7 +31,12 @@ export type SlideshowFile = {
 const MEDIA_USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
 const IMAGE_SLIDE_DURATION_SECONDS = 3.5;
 const SLIDESHOW_FPS = '30';
+const SLIDESHOW_VIDEO_TIMESCALE = '30000';
+const SLIDESHOW_FFMPEG_THREADS = '2';
+const SLIDESHOW_VIDEO_PRESET = 'superfast';
 const AUDIO_SOURCE = 'anullsrc=channel_layout=stereo:sample_rate=44100';
+export const MAX_SLIDESHOW_WIDTH = 1080;
+export const MAX_SLIDESHOW_HEIGHT = 1920;
 
 function execFileAsync(file: string, args: string[], timeout: number): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
@@ -63,6 +74,21 @@ function toEvenDimension(value: number): number {
   return rounded % 2 === 0 ? rounded : rounded - 1;
 }
 
+/**
+ * Clamps target slideshow dimensions to 1080x1920 while preserving aspect ratio
+ * and ensuring both dimensions are even integers >= 2 for libx264 yuv420p.
+ */
+export function clampSlideshowDimensions(width: number, height: number): SlideshowDimensions {
+  const safeWidth = Number.isFinite(width) && width > 0 ? width : 2;
+  const safeHeight = Number.isFinite(height) && height > 0 ? height : 2;
+  const scale = Math.min(1, MAX_SLIDESHOW_WIDTH / safeWidth, MAX_SLIDESHOW_HEIGHT / safeHeight);
+
+  return {
+    width: Math.min(MAX_SLIDESHOW_WIDTH, toEvenDimension(Math.round(safeWidth * scale))),
+    height: Math.min(MAX_SLIDESHOW_HEIGHT, toEvenDimension(Math.round(safeHeight * scale))),
+  };
+}
+
 function normalizeConcatPath(filePath: string): string {
   return filePath.replace(/\\/g, '/').replace(/'/g, "'\\''");
 }
@@ -84,7 +110,7 @@ async function downloadMediaToTemp(url: string, dir: string, index: number): Pro
   const filePath = path.join(dir, `source_${String(index).padStart(3, '0')}${ext}`);
   await fs.writeFile(filePath, Buffer.from(await res.arrayBuffer()));
 
-  return { filePath, type, index };
+  return { filePath, type, index, isTempFile: true };
 }
 
 async function probeMediaInfo(filePath: string): Promise<MediaInfo> {
@@ -105,14 +131,14 @@ async function probeMediaInfo(filePath: string): Promise<MediaInfo> {
   }
 
   return {
-    width: toEvenDimension(videoStream.width),
-    height: toEvenDimension(videoStream.height),
+    width: videoStream.width,
+    height: videoStream.height,
     duration: Math.max(0.1, Number(parsed.format?.duration || 0)),
     hasAudio: Boolean(parsed.streams?.some((stream) => stream.codec_type === 'audio')),
   };
 }
 
-function buildVideoFilter(dimensions: Pick<MediaInfo, 'width' | 'height'>): string {
+function buildVideoFilter(dimensions: SlideshowDimensions): string {
   return [
     `scale=${dimensions.width}:${dimensions.height}:force_original_aspect_ratio=decrease`,
     `pad=${dimensions.width}:${dimensions.height}:(ow-iw)/2:(oh-ih)/2:black`,
@@ -121,7 +147,33 @@ function buildVideoFilter(dimensions: Pick<MediaInfo, 'width' | 'height'>): stri
   ].join(',');
 }
 
-async function createImageSegment(media: DownloadedMedia, dir: string, dimensions: Pick<MediaInfo, 'width' | 'height'>): Promise<string> {
+function buildEncodingArgs(options?: {
+  tuneStillImage?: boolean;
+  enforceSegmentTiming?: boolean;
+}): string[] {
+  const args: string[] = [];
+  if (options?.enforceSegmentTiming) {
+    args.push('-r', SLIDESHOW_FPS);
+  }
+  args.push('-c:v', 'libx264', '-preset', SLIDESHOW_VIDEO_PRESET);
+  if (options?.tuneStillImage) {
+    args.push('-tune', 'stillimage');
+  }
+  args.push('-crf', '23', '-pix_fmt', 'yuv420p');
+  if (options?.enforceSegmentTiming) {
+    args.push('-video_track_timescale', SLIDESHOW_VIDEO_TIMESCALE);
+  }
+  args.push(
+    '-threads', SLIDESHOW_FFMPEG_THREADS,
+    '-c:a', 'aac',
+    '-b:a', '128k',
+    '-ar', '44100',
+    '-ac', '2'
+  );
+  return args;
+}
+
+async function createImageSegment(media: DownloadedMedia, dir: string, dimensions: SlideshowDimensions): Promise<string> {
   const segmentPath = path.join(dir, `segment_${String(media.index).padStart(3, '0')}.mp4`);
 
   await execFileAsync('ffmpeg', [
@@ -135,15 +187,7 @@ async function createImageSegment(media: DownloadedMedia, dir: string, dimension
     '-map', '0:v:0',
     '-map', '1:a:0',
     '-vf', buildVideoFilter(dimensions),
-    '-r', SLIDESHOW_FPS,
-    '-c:v', 'libx264',
-    '-preset', 'veryfast',
-    '-crf', '23',
-    '-pix_fmt', 'yuv420p',
-    '-c:a', 'aac',
-    '-b:a', '128k',
-    '-ar', '44100',
-    '-ac', '2',
+    ...buildEncodingArgs({ tuneStillImage: true, enforceSegmentTiming: true }),
     '-shortest',
     segmentPath,
   ], 180000);
@@ -151,7 +195,7 @@ async function createImageSegment(media: DownloadedMedia, dir: string, dimension
   return segmentPath;
 }
 
-async function createVideoSegment(media: DownloadedMedia, dir: string, dimensions: Pick<MediaInfo, 'width' | 'height'>): Promise<string> {
+async function createVideoSegment(media: DownloadedMedia, dir: string, dimensions: SlideshowDimensions): Promise<string> {
   const segmentPath = path.join(dir, `segment_${String(media.index).padStart(3, '0')}.mp4`);
   const info = await probeMediaInfo(media.filePath);
   const args = [
@@ -167,15 +211,7 @@ async function createVideoSegment(media: DownloadedMedia, dir: string, dimension
     '-map', '0:v:0',
     '-map', info.hasAudio ? '0:a:0' : '1:a:0',
     '-vf', buildVideoFilter(dimensions),
-    '-r', SLIDESHOW_FPS,
-    '-c:v', 'libx264',
-    '-preset', 'veryfast',
-    '-crf', '23',
-    '-pix_fmt', 'yuv420p',
-    '-c:a', 'aac',
-    '-b:a', '128k',
-    '-ar', '44100',
-    '-ac', '2',
+    ...buildEncodingArgs({ enforceSegmentTiming: true }),
     '-shortest',
     segmentPath
   );
@@ -184,7 +220,7 @@ async function createVideoSegment(media: DownloadedMedia, dir: string, dimension
   return segmentPath;
 }
 
-async function createSegment(media: DownloadedMedia, dir: string, dimensions: Pick<MediaInfo, 'width' | 'height'>): Promise<string> {
+async function createSegment(media: DownloadedMedia, dir: string, dimensions: SlideshowDimensions): Promise<string> {
   if (media.type === 'image') {
     return createImageSegment(media, dir, dimensions);
   }
@@ -199,22 +235,28 @@ async function concatenateSegments(segmentPaths: string[], dir: string): Promise
     .join('\n');
   await fs.writeFile(listPath, listContent);
 
-  await execFileAsync('ffmpeg', [
-    '-y',
-    '-f', 'concat',
-    '-safe', '0',
-    '-i', listPath,
-    '-c:v', 'libx264',
-    '-preset', 'veryfast',
-    '-crf', '23',
-    '-pix_fmt', 'yuv420p',
-    '-c:a', 'aac',
-    '-b:a', '128k',
-    '-ar', '44100',
-    '-ac', '2',
-    '-movflags', '+faststart',
-    outputPath,
-  ], 240000);
+  try {
+    await execFileAsync('ffmpeg', [
+      '-y',
+      '-f', 'concat',
+      '-safe', '0',
+      '-i', listPath,
+      '-c', 'copy',
+      '-movflags', '+faststart',
+      outputPath,
+    ], 120000);
+  } catch (copyError) {
+    console.warn('Slideshow concat stream copy failed, falling back to re-encode:', copyError);
+    await execFileAsync('ffmpeg', [
+      '-y',
+      '-f', 'concat',
+      '-safe', '0',
+      '-i', listPath,
+      ...buildEncodingArgs(),
+      '-movflags', '+faststart',
+      outputPath,
+    ], 240000);
+  }
 
   return outputPath;
 }
@@ -233,7 +275,7 @@ export async function createSlideshowFile(
         if (!url) return null;
         const localFile = localFilesByIndex?.get(index);
         if (localFile) {
-          return { filePath: localFile, type: 'video', index };
+          return { filePath: localFile, type: 'video', index, isTempFile: false };
         }
         return downloadMediaToTemp(url, tmpDir, index);
       })
@@ -242,13 +284,24 @@ export async function createSlideshowFile(
     if (!downloaded.length) throw new Error('No media downloaded');
 
     const baseMedia = downloaded.find((media) => media.type === 'video') || downloaded[0];
-    const dimensions = await probeMediaInfo(baseMedia.filePath);
+    const baseInfo = await probeMediaInfo(baseMedia.filePath);
+    const dimensions = clampSlideshowDimensions(baseInfo.width, baseInfo.height);
+    const resolvedTmpDir = path.resolve(tmpDir);
     const segmentPaths: string[] = [];
+
     for (const media of downloaded.sort((a, b) => a.index - b.index)) {
       segmentPaths.push(await createSegment(media, tmpDir, dimensions));
+      if (media.isTempFile && path.resolve(path.dirname(media.filePath)) === resolvedTmpDir) {
+        await fs.unlink(media.filePath).catch(() => undefined);
+      }
     }
 
     const filePath = await concatenateSegments(segmentPaths, tmpDir);
+    await Promise.all([
+      ...segmentPaths.map((segmentPath) => fs.unlink(segmentPath).catch(() => undefined)),
+      fs.unlink(path.join(tmpDir, 'segments.txt')).catch(() => undefined),
+    ]);
+
     return {
       filePath,
       fileName: `slideshow_${Date.now()}.mp4`,

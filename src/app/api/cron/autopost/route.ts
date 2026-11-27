@@ -35,6 +35,7 @@ import {
   computeBaselinePostKeys,
   getPostIdentityKeys,
   isPostEligible,
+  isPublicationLockActive,
   normalizeAutopostIdentity,
 } from "@/lib/autopostLogic";
 import { getAutoPostedTracker, addPostToTracker } from "@/app/actions";
@@ -195,6 +196,7 @@ async function getOrCreateAutoPostBaseline(
 
 async function claimPublicationLocks(candidates: AutopostCandidate[]) {
   return firestore.runTransaction(async (tx) => {
+    const nowMs = Date.now();
     const claimed: AutopostCandidate[] = [];
     const skippedDuplicates: Array<{
       accountId: string;
@@ -211,7 +213,7 @@ async function claimPublicationLocks(candidates: AutopostCandidate[]) {
       const data = snapshot.exists ? snapshot.data() : null;
       const status = typeof data?.status === "string" ? data.status : "";
 
-      if (status === "pending" || status === "published") {
+      if (isPublicationLockActive(data, nowMs)) {
         skippedDuplicates.push({
           accountId: candidate.accountId,
           networkName: candidate.net.name || candidate.accountId,
@@ -227,6 +229,7 @@ async function claimPublicationLocks(candidates: AutopostCandidate[]) {
         source: "autopost",
         createdAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp(),
+        updatedAtMs: nowMs,
       });
       claimed.push(candidate);
     });
@@ -244,6 +247,7 @@ async function markPublicationLock(
     {
       status,
       updatedAt: FieldValue.serverTimestamp(),
+      updatedAtMs: Date.now(),
       ...extra,
     },
     { merge: true }

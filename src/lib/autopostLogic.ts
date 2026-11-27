@@ -3,6 +3,82 @@ import type { InstagramPost } from "@/lib/instagram";
 
 export const TRIAL_RELEASE_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000;
 export const AUTOPOST_ENABLE_BOUNDARY_GRACE_MS = 10 * 60 * 1000;
+export const STALE_PENDING_LOCK_MS = 15 * 60 * 1000;
+
+export type PublicationLockLike = {
+  status?: unknown;
+  updatedAt?: unknown;
+  createdAt?: unknown;
+  updatedAtMs?: unknown;
+  claimedAtMs?: unknown;
+} | null | undefined;
+
+function parseLockTimestampMs(value: unknown): number | null {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value >= 0 ? value : null;
+  }
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    return Number.isFinite(ms) ? ms : null;
+  }
+  if (typeof value === "object" && value !== null) {
+    const maybeTs = value as {
+      toMillis?: unknown;
+      _seconds?: unknown;
+      _nanoseconds?: unknown;
+      seconds?: unknown;
+      nanoseconds?: unknown;
+    };
+    if (typeof maybeTs.toMillis === "function") {
+      const ms = (maybeTs as { toMillis: () => unknown }).toMillis();
+      return typeof ms === "number" && Number.isFinite(ms) ? ms : null;
+    }
+    const rawSeconds =
+      typeof maybeTs._seconds === "number"
+        ? maybeTs._seconds
+        : typeof maybeTs.seconds === "number"
+          ? maybeTs.seconds
+          : null;
+    if (rawSeconds !== null && Number.isFinite(rawSeconds)) {
+      const rawNanos =
+        typeof maybeTs._nanoseconds === "number"
+          ? maybeTs._nanoseconds
+          : typeof maybeTs.nanoseconds === "number"
+            ? maybeTs.nanoseconds
+            : 0;
+      const nanos = Number.isFinite(rawNanos) ? rawNanos : 0;
+      return rawSeconds * 1000 + Math.floor(nanos / 1_000_000);
+    }
+  }
+  return null;
+}
+
+/**
+ * Returns true if an existing publicationLock should block another publish attempt.
+ * Published locks stay active permanently; pending locks expire after STALE_PENDING_LOCK_MS
+ * so crashed or OOM-killed containers can be reclaimed cleanly.
+ */
+export function isPublicationLockActive(
+  lockData: PublicationLockLike,
+  nowMs = Date.now()
+): boolean {
+  if (!lockData) return false;
+  const status = typeof lockData.status === "string" ? lockData.status : "";
+  if (status === "published") return true;
+  if (status !== "pending") return false;
+
+  const tsMs =
+    parseLockTimestampMs(lockData.updatedAt) ??
+    parseLockTimestampMs(lockData.updatedAtMs) ??
+    parseLockTimestampMs(lockData.claimedAtMs) ??
+    parseLockTimestampMs(lockData.createdAt);
+
+  if (tsMs === null) {
+    return true;
+  }
+
+  return nowMs - tsMs < STALE_PENDING_LOCK_MS;
+}
 
 function sha256(input: string): string {
   return crypto.createHash("sha256").update(input).digest("hex");

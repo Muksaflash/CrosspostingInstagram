@@ -14,6 +14,7 @@ import {
 } from "@/lib/publishingRules";
 import { prepareInstagramMediaForPublish, type PreparedInstagramMedia } from "@/lib/instagram";
 import { firestore } from "@/lib/firebase-admin";
+import { isPublicationLockActive } from "@/lib/autopostLogic";
 import { FieldValue } from "firebase-admin/firestore";
 import type { DocumentReference } from "firebase-admin/firestore";
 import crypto from "crypto";
@@ -143,6 +144,7 @@ async function getSessionUserDataKey(session: AuthSession): Promise<string | nul
 
 async function claimPublicationLocks(candidates: PublicationCandidate[]) {
   return firestore.runTransaction(async (tx) => {
+    const nowMs = Date.now();
     const claimed: PublicationCandidate[] = [];
     const skippedDuplicates: Array<{ accountId: string; networkName: string; status: string }> = [];
 
@@ -153,7 +155,7 @@ async function claimPublicationLocks(candidates: PublicationCandidate[]) {
       const data = snapshot.exists ? snapshot.data() : null;
       const status = typeof data?.status === "string" ? data.status : "";
 
-      if (status === "pending" || status === "published") {
+      if (isPublicationLockActive(data, nowMs)) {
         skippedDuplicates.push({
           accountId: candidate.accountId,
           networkName: candidate.net?.name || candidate.accountId,
@@ -168,6 +170,7 @@ async function claimPublicationLocks(candidates: PublicationCandidate[]) {
         status: "pending",
         createdAt: FieldValue.serverTimestamp(),
         updatedAt: FieldValue.serverTimestamp(),
+        updatedAtMs: nowMs,
       };
 
       if (candidate.forcedDuplicate) {
@@ -191,6 +194,7 @@ async function markPublicationLocks(
 ) {
   if (!candidates.length) return;
 
+  const nowMs = Date.now();
   const batch = firestore.batch();
   for (const candidate of candidates) {
     batch.set(
@@ -198,6 +202,7 @@ async function markPublicationLocks(
       {
         status,
         updatedAt: FieldValue.serverTimestamp(),
+        updatedAtMs: nowMs,
         ...extra,
       },
       { merge: true }

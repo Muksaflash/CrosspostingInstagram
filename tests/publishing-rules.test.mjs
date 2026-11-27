@@ -35,7 +35,7 @@ const platformTextLimits = loadTs('src/lib/platformTextLimits.ts');
 const rules = loadTs('src/lib/publishingRules.ts', {
   '@/lib/platformTextLimits': platformTextLimits,
 });
-const { createSlideshowFile } = loadTs('src/lib/slideshow.ts');
+const { clampSlideshowDimensions, createSlideshowFile } = loadTs('src/lib/slideshow.ts');
 
 function execFileAsync(file, args, timeout = 30000) {
   return new Promise((resolve, reject) => {
@@ -284,6 +284,16 @@ test('resolveEffectivePublicationType falls back to regular post (1) when Clips/
   assert.equal(rules.resolveEffectivePublicationType(mediaSamples.single_video, false, 'abc'), 1);
 });
 
+test('clampSlideshowDimensions caps oversized dimensions within 1080x1920 with even >= 2 dims', () => {
+  assert.deepEqual(clampSlideshowDimensions(2160, 2700), { width: 1080, height: 1350 });
+  assert.deepEqual(clampSlideshowDimensions(1080, 1920), { width: 1080, height: 1920 });
+  assert.deepEqual(clampSlideshowDimensions(3000, 1000), { width: 1080, height: 360 });
+  assert.deepEqual(clampSlideshowDimensions(1000, 3000), { width: 640, height: 1920 });
+  assert.deepEqual(clampSlideshowDimensions(1079, 1919), { width: 1078, height: 1918 });
+  assert.deepEqual(clampSlideshowDimensions(320, 240), { width: 320, height: 240 });
+  assert.deepEqual(clampSlideshowDimensions(1, 1), { width: 2, height: 2 });
+});
+
 test('createSlideshowFile merges mixed PNG + MP4 (with 440Hz audio) + PNG via ffmpeg', async (t) => {
   if (!(await hasFfmpegToolchain())) {
     t.skip('ffmpeg or ffprobe is not available on this machine');
@@ -345,6 +355,7 @@ test('createSlideshowFile merges mixed PNG + MP4 (with 440Hz audio) + PNG via ff
     const stat = await fs.stat(slideshow.filePath);
     assert.ok(stat.size > 0);
     assert.match(slideshow.fileName, /^slideshow_\d+\.mp4$/);
+    assert.deepEqual(await fs.readdir(path.dirname(slideshow.filePath)), ['slideshow.mp4']);
 
     const { stdout } = await execFileAsync('ffprobe', [
       '-v', 'error',
@@ -366,6 +377,38 @@ test('createSlideshowFile merges mixed PNG + MP4 (with 440Hz audio) + PNG via ff
     await slideshow.cleanup();
     slideshow = null;
     await assert.rejects(() => fs.stat(createdPath));
+
+    // Verify oversized image clamping (2160x2700 -> 1080x1350), temp cleanup, and preservation of localFilesByIndex
+    const bigImgPath = path.join(mediaDir, 'big-slide.png');
+    await execFileAsync('ffmpeg', [
+      '-y', '-f', 'lavfi', '-i', 'color=c=yellow:s=2160x2700:d=0.1', '-frames:v', '1', bigImgPath,
+    ]);
+    files.set('/big-slide.png', { body: await fs.readFile(bigImgPath), contentType: 'image/png' });
+
+    slideshow = await createSlideshowFile([`${baseUrl}/big-slide.png`]);
+    assert.deepEqual(await fs.readdir(path.dirname(slideshow.filePath)), ['slideshow.mp4']);
+    const { stdout: bigStdout } = await execFileAsync('ffprobe', [
+      '-v', 'error',
+      '-show_entries', 'stream=codec_type,width,height',
+      '-of', 'json',
+      slideshow.filePath,
+    ]);
+    const bigProbed = JSON.parse(bigStdout);
+    const bigVideo = bigProbed.streams?.find((s) => s.codec_type === 'video');
+    assert.equal(bigVideo?.width, 1080);
+    assert.equal(bigVideo?.height, 1350);
+    await slideshow.cleanup();
+    slideshow = null;
+
+    slideshow = await createSlideshowFile(
+      [`${baseUrl}/slide1.png`, `${baseUrl}/clip2.mp4`],
+      new Map([[1, vid2Path]])
+    );
+    assert.deepEqual(await fs.readdir(path.dirname(slideshow.filePath)), ['slideshow.mp4']);
+    const localStat = await fs.stat(vid2Path);
+    assert.ok(localStat.size > 0, 'External localFilesByIndex file must not be unlinked');
+    await slideshow.cleanup();
+    slideshow = null;
   } finally {
     await slideshow?.cleanup();
     if (server) {

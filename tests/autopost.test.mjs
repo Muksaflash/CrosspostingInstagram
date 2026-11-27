@@ -502,6 +502,87 @@ test('comparePostsByTakenAt sorts oldest-to-newest with deterministic shortcode 
   );
 });
 
+test('isPublicationLockActive enforces permanent published guard and 15m stale pending reclamation', () => {
+  const nowMs = Date.UTC(2026, 4, 10, 12, 0, 0);
+  const staleMs = autopostLogic.STALE_PENDING_LOCK_MS;
+  assert.equal(staleMs, 15 * MINUTE_MS);
+
+  // Published locks are ALWAYS active even days later or without timestamps
+  assert.equal(
+    autopostLogic.isPublicationLockActive({ status: 'published', updatedAtMs: nowMs - 30 * DAY_MS }, nowMs),
+    true
+  );
+  assert.equal(autopostLogic.isPublicationLockActive({ status: 'published' }, nowMs), true);
+
+  // Failed, missing status, null, or undefined are never active
+  assert.equal(autopostLogic.isPublicationLockActive(null, nowMs), false);
+  assert.equal(autopostLogic.isPublicationLockActive(undefined, nowMs), false);
+  assert.equal(autopostLogic.isPublicationLockActive({ status: 'failed', updatedAtMs: nowMs }, nowMs), false);
+  assert.equal(autopostLogic.isPublicationLockActive({ updatedAtMs: nowMs }, nowMs), false);
+
+  // Fresh pending locks (< 15m) stay active
+  assert.equal(
+    autopostLogic.isPublicationLockActive({ status: 'pending', updatedAtMs: nowMs - staleMs + 1 }, nowMs),
+    true
+  );
+  assert.equal(
+    autopostLogic.isPublicationLockActive({ status: 'pending', updatedAt: new Date(nowMs - 5 * MINUTE_MS) }, nowMs),
+    true
+  );
+  // Missing/unhydrated timestamp on pending lock stays active safely
+  assert.equal(
+    autopostLogic.isPublicationLockActive({ status: 'pending', updatedAt: 'SERVER_TIMESTAMP' }, nowMs),
+    true
+  );
+
+  // Stale pending locks (>= 15m) across Firestore Timestamp, _seconds, Date, updatedAtMs, and createdAt are reclaimable
+  assert.equal(
+    autopostLogic.isPublicationLockActive({ status: 'pending', updatedAtMs: nowMs - staleMs }, nowMs),
+    false
+  );
+  assert.equal(
+    autopostLogic.isPublicationLockActive(
+      {
+        status: 'pending',
+        updatedAt: { toMillis: () => nowMs - staleMs - 1000 },
+      },
+      nowMs
+    ),
+    false
+  );
+  assert.equal(
+    autopostLogic.isPublicationLockActive(
+      {
+        status: 'pending',
+        updatedAt: 'SERVER_TIMESTAMP',
+        updatedAtMs: nowMs - 20 * MINUTE_MS,
+      },
+      nowMs
+    ),
+    false
+  );
+  assert.equal(
+    autopostLogic.isPublicationLockActive(
+      {
+        status: 'pending',
+        updatedAt: { _seconds: Math.floor((nowMs - staleMs) / 1000), _nanoseconds: 0 },
+      },
+      nowMs
+    ),
+    false
+  );
+  assert.equal(
+    autopostLogic.isPublicationLockActive(
+      {
+        status: 'pending',
+        createdAt: { seconds: Math.floor((nowMs - 16 * MINUTE_MS) / 1000) },
+      },
+      nowMs
+    ),
+    false
+  );
+});
+
 // ---------------------------------------------------------------------------
 // 2. Cron route end-to-end tests
 // ---------------------------------------------------------------------------
@@ -1196,4 +1277,126 @@ test('legacy autoPostBaseline without instagramSource remains backwards-compatib
   assert.equal(harness.state.createPublicationCalls.length, 2);
   assert.ok(harness.state.createPublicationCalls.every((p) => p.details[0].content.includes('LEGACY_FRESH_1')));
   assert.equal(harness.trackerSet.has('LEGACY_BASE_1'), false);
+});
+
+test('cron and manual publish reclaim stale pending publicationLocks (>= 15m) while skipping fresh pending locks', async () => {
+  const enabledAt = Date.UTC(2026, 4, 10, 12, 0, 0);
+  const post = makePost({ shortcode: 'STALE_LOCK_1', takenAt: (enabledAt + MINUTE_MS) / 1000 });
+  const harness = setupAutopostHarness({
+    enabledAt,
+    apifyHandler: async () => ({ posts: [post] }),
+  });
+
+  const postIdentity = autopostLogic.normalizeAutopostIdentity(post);
+  const staleLockId = autopostLogic.buildPublicationLockId(harness.email, harness.projectId, 'acc-tg', postIdentity);
+  const freshLockId = autopostLogic.buildPublicationLockId(harness.email, harness.projectId, 'acc-vk', postIdentity);
+
+  // acc-tg has a stale pending lock from a crashed container (16 minutes old)
+  harness.firestore.setRaw(`users/${harness.email}/publicationLocks/${staleLockId}`, {
+    accountId: 'acc-tg',
+    networkName: 'Telegram',
+    status: 'pending',
+    updatedAt: { toMillis: () => Date.now() - 16 * MINUTE_MS },
+  });
+  // acc-vk has a fresh pending lock from an in-flight container (2 minutes old)
+  harness.firestore.setRaw(`users/${harness.email}/publicationLocks/${freshLockId}`, {
+    accountId: 'acc-vk',
+    networkName: 'VK',
+    status: 'pending',
+    updatedAt: 'SERVER_TIMESTAMP',
+    updatedAtMs: Date.now() - 2 * MINUTE_MS,
+  });
+
+  const cronRes = await harness.runCron();
+  assert.equal(cronRes.status, 200);
+  assert.equal(cronRes.body.publishedPosts, 1);
+  assert.equal(cronRes.body.publishedAccounts, 1);
+  assert.equal(cronRes.body.skippedDuplicates, 1);
+  assert.deepEqual(harness.state.createPublicationCalls.map((p) => p.account_ids[0]), ['acc-tg']);
+  assert.equal(harness.trackerSet.has('STALE_LOCK_1'), false);
+
+  const reclaimedLock = harness.firestore.getRaw(`users/${harness.email}/publicationLocks/${staleLockId}`);
+  assert.equal(reclaimedLock.status, 'published');
+  assert.equal(typeof reclaimedLock.updatedAtMs, 'number');
+
+  // Now verify /api/postmypost/publish also reclaims stale pending locks and respects active ones
+  const publishCalls = [];
+  const { POST } = loadTs('src/app/api/postmypost/publish/route.ts', {
+    'next/server': { NextResponse: MockNextResponse },
+    '@/auth': { auth: async () => ({ user: { email: harness.email, id: harness.email } }) },
+    '@/app/actions': {
+      getUserSettings: async () => ({
+        POSTMYPOST_TOKEN: 'pmp-token',
+        POSTMYPOST_PROJECT_ID: String(harness.projectId),
+      }),
+    },
+    '@/lib/firebase-admin': { firestore: harness.firestore },
+    'firebase-admin/firestore': {
+      FieldValue: { serverTimestamp: () => 'SERVER_TIMESTAMP' },
+    },
+    '@/lib/autopostLogic': autopostLogic,
+    '@/lib/publishingRules': publishingRules,
+    '@/lib/publishingText': {
+      getPublicationTextLimitViolation: () => null,
+    },
+    '@/lib/instagram': {
+      prepareInstagramMediaForPublish: async ({ mediaUrls }) => ({
+        mediaUrls: [...mediaUrls],
+        localFilesByIndex: new Map(),
+        cleanup: async () => {},
+      }),
+    },
+    '@/lib/slideshow': {
+      createSlideshowFile: async () => ({
+        filePath: '/tmp/mock-slideshow.mp4',
+        fileName: 'slideshow_1.mp4',
+        cleanup: async () => {},
+      }),
+    },
+    '@/lib/postmypost': {
+      getPostMyPostAccounts: async () => harness.state.pmpAccounts,
+      uploadMediaUrlsToPostMyPost: async (urls) => urls.map((_, idx) => 2000 + idx),
+      uploadFileToPostMyPost: async () => 9002,
+      createPublication: async (payload) => {
+        publishCalls.push(payload);
+        return { id: 'manual-reclaimed-pub' };
+      },
+    },
+  });
+
+  // Age acc-vk lock past 15 minutes while acc-tg stays published
+  harness.firestore.setRaw(`users/${harness.email}/publicationLocks/${freshLockId}`, {
+    accountId: 'acc-vk',
+    networkName: 'VK',
+    status: 'pending',
+    updatedAtMs: Date.now() - 16 * MINUTE_MS,
+  });
+
+  const req = new Request('https://example.test/api/postmypost/publish', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      postKey: post.postKey,
+      postUrl: post.postUrl,
+      mediaUrls: post.mediaUrls,
+      originalCaption: post.caption,
+      networks: [
+        { accountId: 'acc-tg', name: 'Telegram', platform: 'telegram', adaptedText: 'TG text' },
+        { accountId: 'acc-vk', name: 'VK', platform: 'vkontakte', adaptedText: 'VK text' },
+      ],
+    }),
+  });
+
+  const publishRes = await POST(req);
+  assert.equal(publishRes.status, 200);
+  const publishBody = await publishRes.json();
+  assert.equal(publishCalls.length, 1);
+  assert.deepEqual(publishCalls[0].account_ids, ['acc-vk']);
+  assert.deepEqual(publishBody.publishedAccounts, [{ accountId: 'acc-vk', networkName: 'VK' }]);
+  assert.deepEqual(publishBody.skippedDuplicates, [
+    { accountId: 'acc-tg', networkName: 'Telegram', status: 'published' },
+  ]);
+  const vkLockAfter = harness.firestore.getRaw(`users/${harness.email}/publicationLocks/${freshLockId}`);
+  assert.equal(vkLockAfter.status, 'published');
+  assert.equal(typeof vkLockAfter.updatedAtMs, 'number');
 });
